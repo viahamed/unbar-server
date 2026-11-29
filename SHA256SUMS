@@ -1,0 +1,13 @@
+# SHA-256 checksums for the pinned unbar-server release (item 7, 1.0.4).
+# Published in this repo. install.sh and the script's self-update fetch
+# this file from the pinned tag (PINNED_REF / SELF_PIN) and verify the
+# downloaded unbar-server against it before installing or executing it.
+# Pinned tag: v1.0.4 (tag this commit as v1.0.4; until the tag exists the
+# installer and self-update refuse to install anything unverified).
+# NOTE: these hashes are for the files in this tree. For the next release,
+# update the tag name in install.sh, unbar-server and the README
+# one-liners, regenerate this file with
+# "sha256sum unbar-server install.sh > SHA256SUMS", commit, and tag that
+# commit — so the pin, the hashes and the files all describe one release.
+60e8000cf088e94c07d58fdbb24ba4a1c7e1ebd6107dfd5bea1111f24e2ff308  unbar-server
+66dd7944af465d1a09becf027d972f81d4b093696d93c82f70f22e76f0a4ba91  install.sh

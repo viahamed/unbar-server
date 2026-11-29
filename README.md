@@ -25,13 +25,13 @@
 
 ## <a name="dns-fa"></a>قبل از نصب — رکوردهای DNS
 
-فرض: زون تانل `r.example.com` و ساب‌دامنهٔ فایل sub `sub.example.com` است
+فرض: زون تانل `r.example.com` و ساب‌دامنهٔ فایل sub `k7x2q.example.com` است
 (اسکریپت هر دو را از تو می‌پرسد؛ این‌ها فقط مثال‌اند):
 
 ```
 NS  r.example.com    -> ns.example.com
 A   ns.example.com   -> <IP سرور>
-A   sub.example.com  -> <IP سرور>
+A   k7x2q.example.com  -> <IP سرور>
 ```
 
 رکورد A برای ساب‌دامنه فقط وقتی لازم است که فایل sub همین سرور سرو شود
@@ -42,10 +42,10 @@ A   sub.example.com  -> <IP سرور>
 ## <a name="install-fa"></a>نصب
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
 ```
 
-نصب یک‌خطی بالا اسکریپت را می‌گیرد و منوی تعاملی را باز می‌کند؛ بعد از نصب، با تایپ `unbar` هم منو باز می‌شود. یا با git clone:
+نصب یک‌خطی بالا اسکریپت را می‌گیرد و منوی تعاملی را باز می‌کند؛ بعد از نصب، با تایپ `unbar` هم منو باز می‌شود. نصب‌کننده به یک کامیت دقیق پین شده است (نه شاخهٔ `main`) و پیش از نصب، هش SHA-256 اسکریپت دانلودشده را با فایل `SHA256SUMS` منتشرشده در همان کامیت چک می‌کند؛ اگر هش نخواند نصب متوقف می‌شود و نسخهٔ قبلی دست نمی‌خورد. یا با git clone:
 
 ```bash
 git clone https://github.com/viahamed/unbar-server.git
@@ -56,13 +56,14 @@ sudo bash unbar-server setup
 `setup` خودش اسکریپت را در `/usr/local/bin/unbar-server` نصب می‌کند و
 میان‌بر `unbar` را می‌سازد، پس بعد از آن دستورهای `unbar-server` و
 `unbar` همه‌جا در دسترس‌اند — همهٔ دستورهای این راهنما با هر دو کار
-می‌کنند. صفحهٔ اول ستاپ بنر «Unbar by Break The Barriers» را نشان
+می‌کنند. اگر با git clone گرفته‌ای، پیش از `setup` هش را چک کن:
+`sha256sum -c SHA256SUMS`. صفحهٔ اول ستاپ بنر «Unbar by Break The Barriers» را نشان
 می‌دهد و بعد به‌ترتیب می‌پرسد: زون تانل، **آیا فایل sub همین سرور سرو
 شود یا فقط ذخیره شود**، (در حالت Caddy:) ساب‌دامنهٔ فایل sub و **پورت
 HTTPS** (پیش‌فرض 443، اگر اشغال باشد 8443 پیشنهاد می‌شود)، نام فایل
-سابسکریپشن (پیش‌فرض `sub` — روی `https://<ساب‌دامنه>[:پورت]/<نام>` سرو
-می‌شود)، نام نمایشی سرور و ایمیل Let's Encrypt (اختیاری، فقط در حالت
-Caddy).
+سابسکریپشن (به‌طور پیش‌فرض یک نام تصادفی ۳۲نویسه‌ای — روی
+`https://<ساب‌دامنه>[:پورت]/<نام>` سرو می‌شود)، نام نمایشی سرور و ایمیل
+Let's Encrypt (اختیاری، فقط در حالت Caddy).
 
 اسکریپت خودش انجام می‌دهد:
 
@@ -75,15 +76,15 @@ Caddy).
    تا DNS خود سرور کار کند؛ `uninstall` همه را برمی‌گرداند).
    هر DNS دیگری که 53 را گرفته باشد دست نمی‌خورد — setup همان‌جا
    می‌ایستد و اسمش را می‌گوید
-3. نصب ابزارهای لازم (curl ،tar) و نصب Go از go.dev (اگر نسخهٔ 1.25+
+3. نصب ابزارهای لازم (curl ،tar) و نصب Go نسخهٔ دقیق `go1.25.0` از go.dev (اگر نسخهٔ 1.25+
    نباشد)
-4. گرفتن آخرین نسخهٔ Soar از گیت‌هاب رسمی getlantern/soar و ساخت
+4. گرفتن Soar نسخهٔ دقیق `v0.2.5` از گیت‌هاب رسمی getlantern/soar و ساخت
    `soar-server` از سورس (ریلیز رسمی باینری آماده ندارد)
 5. ساخت کلید Ed25519 سرور (خصوصی 600 در `/etc/unbar-server/key`) —
    فقط اگر نباشد؛ اجرای دوبارهٔ setup کلید قبلی را نگه می‌دارد
 6. سرویس systemd برای `soar-server` روی `:53` (کاربر جدا، فقط `CAP_NET_BIND_SERVICE`)
-7. در حالت Caddy: نصب Caddy از گیت‌هاب رسمی caddyserver/caddy و HTTPS
-   خودکار (Let's Encrypt) که فقط فایل `sub` را سرو می‌کند
+7. در حالت Caddy: نصب Caddy نسخهٔ دقیق `v2.11.9` از گیت‌هاب رسمی caddyserver/caddy و HTTPS
+   خودکار (Let's Encrypt) که فقط فایل سابسکریپشن را سرو می‌کند
 8. باز کردن پورت‌های لازم (فقط 53 در حالت file؛ 53 و 80 و پورت HTTPS در
    حالت Caddy) در ufw/firewalld اگر فعال باشند؛ وگرنه هشدار می‌دهد که
    خودت بازشان کنی
@@ -109,12 +110,12 @@ Caddy).
 ### ۲) ساخت رکوردهای DNS
 
 پیش از setup این رکوردها را در DNS دامنه بساز (زون `r.example.com` و
-ساب‌دامنهٔ `sub.example.com` فقط مثال‌اند):
+ساب‌دامنهٔ `k7x2q.example.com` فقط مثال‌اند):
 
 ```
 NS  r.example.com    -> ns.example.com
 A   ns.example.com   -> <IP سرور>
-A   sub.example.com  -> <IP سرور>
+A   k7x2q.example.com  -> <IP سرور>
 ```
 
 رکورد A برای ساب‌دامنه فقط در حالت Caddy لازم است. هاست `ns` از روی
@@ -123,7 +124,7 @@ A   sub.example.com  -> <IP سرور>
 ### ۳) نصب با یک خط
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
 ```
 
 نصب‌کننده اسکریپت را در `/usr/local/bin/unbar-server` می‌گذارد، میان‌بر
@@ -167,11 +168,12 @@ sudo unbar
    (Enter) فایل sub همین سرور با Caddy سرو می‌شود؛ با `n` فقط ذخیره
    می‌شود (حالت file).
 3. **Subdomain for the sub file and certificate** (فقط Caddy) — بدون
-   پیش‌فرض: `sub.example.com` (نباید با زون یکی باشد یا زیر زون باشد).
+   پیش‌فرض: `k7x2q.example.com` (نباید با زون یکی باشد یا زیر زون باشد).
 4. **HTTPS port for serving the sub file [443]** (فقط Caddy) —
    Enter برای 443؛ اگر 443 اشغال باشد 8443 پیشنهاد می‌شود.
-5. **Subscription file name [sub]** — نام فایل سابسکریپشن: Enter
-   برای `sub`.
+5. **Subscription file name [نام تصادفی ۳۲نویسه‌ای]** — نام فایل سابسکریپشن:
+   Enter برای همان نام تصادفی پیش‌فرض (نام را مخفی نگه دار — لینک
+   سابسکریپشن اعتبار ورود به سرور است).
 6. **Server display name in the app [Break The Barriers]** — نامی که
    در اپ دیده می‌شود.
 7. **Email for Let's Encrypt (optional)** (فقط Caddy) — برای اطلاع
@@ -194,13 +196,13 @@ sudo unbar
 
 در پایان setup دو لینک و محتوای JSON چاپ می‌شود:
 
-- **Subscription link:** مثل `https://sub.example.com:443/sub` — آن را در
+- **Subscription link:** مثل `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — آن را در
   اپ، در قسمت Subscription وارد کن.
 - **Direct import link (`unbar://...`)** — برای ایمپورت مستقیم در اپ.
 - **محتوای JSON سابسکریپشن** — همان JSON که از لینک خوانده می‌شود.
 
 همان محتوا با پسوند `.txt` هم سرو می‌شود
-(`https://sub.example.com:443/sub.txt`) ولی چاپ نمی‌شود — لینک بدون پسوند
+(`https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-.txt`) ولی چاپ نمی‌شود — لینک بدون پسوند
 کافی است. اگر سرتیفیکیت هنوز صادر نشده (DNS تازه ساخته شده)، چند دقیقه
 صبر کن و با `status` دوباره چک کن. در حالت file لینکی روی این سرور
 نیست؛ فایل را خودت روی یک هاست HTTPS می‌گذاری و همان لینک را در اپ
@@ -232,8 +234,9 @@ sudo unbar
   سابسکریپشن نسخهٔ جدید را می‌گیرد.
 - تغییر `zone` رکورد NS جدید و تغییر `sub` رکورد A جدید می‌خواهد؛
   اسکریپت خودش هشدار می‌دهد.
-- `rotate-key` همهٔ کانفیگ‌های قبلی را باطل می‌کند و اول تأیید
-  می‌خواهد؛ فقط وقتی لازم است بزن.
+- `rotate-key` همهٔ کانفیگ‌های قبلی را باطل می‌کند و نام فایل سابسکریپشن را
+  هم به یک نام تصادفی تازه عوض می‌کند (پس لینک قدیمی از کار می‌افتد) و اول
+  تأیید می‌خواهد؛ فقط وقتی لازم است بزن.
 - `logs` پیش‌فرض `soar` است و آخرین ۱۰۰ خط را نشان می‌دهد.
 
 ### ۸) عیب‌یابی
@@ -276,7 +279,7 @@ sub و میان‌بر `unbar`)؛ تنظیمات و کلید اول در
 - **Caddy (پیش‌فرض):** همین سرور با Caddy فایل را روی HTTPS سرو
   می‌کند. پورت HTTPS را خودت انتخاب می‌کنی (پیش‌فرض 443؛ اگر 443 اشغال
   باشد — مثلاً اینباند VLESS یک پنل دیگر — 8443 پیشنهاد می‌شود و لینک
-  می‌شود `https://sub.example.com:8443/sub`). سرتیفیکیت با پورت 80
+  می‌شود `https://k7x2q.example.com:8443/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-`). سرتیفیکیت با پورت 80
   گرفته می‌شود؛ اگر 80 هم اشغال باشد، setup خودکار به حالت file می‌رود.
 - **file:** هیچ وب‌سروری نصب نمی‌شود و هیچ پورتی جز 53 لازم نیست.
   فایل در `/var/www/unbar-sub/<نام>` ذخیره می‌شود؛ خودت آن را روی هر
@@ -307,25 +310,35 @@ sub و میان‌بر `unbar`)؛ تنظیمات و کلید اول در
 
 ## <a name="outputs-fa"></a>خروجی‌ها
 
-- **سابسکریپشن:** `https://sub.example.com/sub` — یک آرایهٔ JSON با یک آبجکت
+- **سابسکریپشن:** `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — یک آرایهٔ JSON با یک آبجکت
   `{"v":1,"name":...,"zone":"r.example.com","pubkey":"...","resolverMode":"DISCOVERY","resolvers":[],"country":"IR"}`
   که دقیقاً همان فرمتی است که Unbar (اندروید و iOS) می‌خواند. داخل اپ در
   قسمت Subscription وارد می‌شود. همان محتوا با پسوند txt هم سرو می‌شود:
-  `https://sub.example.com/sub.txt` (برای مرورگرها/کلاینت‌هایی که با فایل
+  `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-.txt` (برای مرورگرها/کلاینت‌هایی که با فایل
   بدون پسوند راحت نیستند) ولی چاپ نمی‌شود. اگر پورت HTTPS غیر از 443 باشد، پورت در لینک
-  می‌آید (`https://sub.example.com:8443/sub` — اپ پورت را قبول می‌کند).
+  می‌آید (`https://k7x2q.example.com:8443/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — اپ پورت را قبول می‌کند).
   در حالت file لینکی روی این سرور نیست؛ فایل را خودت هاست می‌کنی. نام
-  فایل در `setup` انتخاب می‌شود (پیش‌فرض `sub`) و بعداً با
-  `unbar-server set file <نام>` عوض می‌شود؛ فایل‌های قدیمی خودکار پاک
-  می‌شوند.
+  فایل در `setup` انتخاب می‌شود (به‌طور پیش‌فرض یک نام تصادفی ۳۲نویسه‌ای) و
+  بعداً با `unbar-server set file <نام>` عوض می‌شود؛ فایل‌های قدیمی خودکار
+  پاک می‌شوند. نام فایل در `/etc/unbar-server/settings` ذخیره می‌شود و با
+  `unbar-server show` دوباره دیده می‌شود.
 - **لینک مستقیم:** `unbar://<base64url-json>` — برای ایمپورت مستقیم در اپ
   (همان JSON، به‌صورت base64url بدون padding).
+
+**لینک سابسکریپشن اعتبار حامل است:** هر کس این لینک را داشته باشد
+می‌تواند ترافیکش را از سرور تو عبور دهد — آن را هرگز منتشر نکن (نه در
+کانال عمومی، نه در اسکرین‌شات). ساب‌دامین هم در لاگ شفافیت گواهی
+(Certificate Transparency) گواهی Let's Encrypt دیده می‌شود، پس یک
+ساب‌دامین غیربدیهی انتخاب کن. اگر لینک لو رفت، با
+`sudo unbar-server rotate-key` هم کلید را بچرخان و هم نام فایل به یک نام
+تصادفی تازه عوض می‌شود، پس لینک قدیمی از کار می‌افتد؛ لینک تازه را از
+`unbar-server show` بگیر.
 
 ## <a name="auto-regen-fa"></a>به‌روز شدن خودکار فایل sub
 
 تنظیمات فقط در `/etc/unbar-server/settings` زندگی می‌کنند. هر دستوری که
 تنظیمی را عوض کند (`set` ،`rotate-key` ،`update` ،`setup`) در پایان
-`regen` را صدا می‌زند و فایل `sub` را از نو می‌سازد؛ Caddy هم همان فایل
+`regen` را صدا می‌زند و فایل سابسکریپشن را از نو می‌سازد؛ Caddy هم همان فایل
 را سرو می‌کند (بدون کش، `Cache-Control: no-store`)، پس اپ با یک رفرش
 سابسکریپشن نسخهٔ جدید را می‌گیرد. اگر تنظیمات را دستی عوض کردی:
 
@@ -338,10 +351,16 @@ sudo unbar-server regen
 از نسخهٔ 2 اسکریپت، فقط با گزینهٔ **7** منو (یا `sudo unbar-server update`)
 همهٔ تغییرات جدید روی سرور اعمال می‌شود:
 
-1. آخرین نسخهٔ خود اسکریپت از GitHub گرفته و جایگزین می‌شود.
-2. نسخهٔ جدید همه‌چیز را با تعریف خودش هماهنگ می‌کند: soar-server به آخرین
-   نسخه، تیونینگ سیستم، سرویس‌های systemd و فایل sub. فقط سرویسی که
-   واقعاً عوض شده ری‌استارت می‌شود.
+1. اسکریپت نسخهٔ پین‌شده از GitHub گرفته می‌شود و پیش از جایگزینی، هش
+   SHA-256 آن با فایل `SHA256SUMS` منتشرشده در همان کامیت چک می‌شود؛ اگر
+   هش نخواند به‌روزرسانی انجام نمی‌شود و اسکریپت قبلی می‌ماند. اسکریپت
+   قبلی در `/usr/local/bin/unbar-server.prev` نگه داشته می‌شود تا اگر
+   نسخهٔ تازه خراب بود برگردانی‌اش.
+2. نسخهٔ جدید همه‌چیز را با تعریف خودش هماهنگ می‌کند: soar-server نسخهٔ
+   دقیق `v0.2.5`، Go نسخهٔ دقیق `go1.25.0`، Caddy نسخهٔ دقیق `v2.11.9`
+   (فقط وقتی نصب نیست)، تیونینگ سیستم، سرویس‌های systemd و فایل sub.
+   فقط سرویسی که واقعاً عوض شده ری‌استارت می‌شود. باینری قبلی soar-server
+   در `/usr/local/bin/soar-server.prev` نگه داشته می‌شود.
 
 تنظیمات و کلید سرور دست نمی‌خورند و لینک‌ها عوض نمی‌شوند.
 
@@ -349,7 +368,7 @@ sudo unbar-server regen
 (تنظیمات و کلید حفظ می‌شوند)، بعد از منو گزینهٔ 7 را بزنند:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
 ```
 
 از آن به بعد همان گزینهٔ 7 کافی است.
@@ -379,7 +398,7 @@ sudo unbar-server set sub sub2.example.com     # تغییر ساب‌دامنه 
 sudo unbar-server set email admin@example.com  # تغییر ایمیل Let's Encrypt
 sudo unbar-server set file subscription        # تغییر نام فایل سابسکریپشن
 sudo unbar-server set https-port 8443         # تغییر پورت HTTPS سرو فایل sub (فقط حالت Caddy)
-sudo unbar-server rotate-key                   # کلید جدید (کانفیگ‌های قبلی باطل می‌شوند!)
+sudo unbar-server rotate-key                   # کلید جدید + نام فایل تازه (کانفیگ‌های قبلی باطل می‌شوند!)
 sudo unbar-server update                       # به‌روزرسانی کامل: اسکریپت، soar-server، تیونینگ و سرویس‌ها
 sudo unbar-server logs [N]                     # N خط آخر لاگ هر دو سرویس (پیش‌فرض 20)
 sudo unbar-server logs [soar|caddy] [N]        # لاگ یک سرویس (پیش‌فرض 100 خط)
@@ -424,8 +443,8 @@ unbar-server version                   # «unbar-server <نسخه> (api <n>)»
 - معماری‌های پشتیبانی‌شده: amd64 ،arm64 ،armv7.
 - سرور Soar به‌صورت پیش‌فرض فقط به آدرس‌های عمومی و پورت‌های 80 و 443
   وصل می‌شود (همان پیش‌فرض خود Soar).
-- `rotate-key` همهٔ کانفیگ‌های قبلی را باطل می‌کند؛ فقط وقتی لازم است بزن.
-- فایل `sub` فقط یک سرور دارد؛ اگر روزی خواستی چند سرور در یک فایل باشد،
+- `rotate-key` همهٔ کانفیگ‌های قبلی را باطل می‌کند و نام فایل سابسکریپشن را هم به یک نام تصادفی تازه عوض می‌کند؛ فقط وقتی لازم است بزن.
+- فایل سابسکریپشن فقط یک سرور دارد؛ اگر روزی خواستی چند سرور در یک فایل باشد،
   همان JSON را می‌شود به آرایه‌ای با چند آبجکت تبدیل کرد.
 
 </div>
@@ -456,12 +475,12 @@ Repo: https://github.com/viahamed/unbar-server
 ## <a name="dns"></a>Before installing — DNS records
 
 Assume the tunnel zone is `r.example.com` and the sub-file subdomain is
-`sub.example.com` (the script asks you for both; these are just examples):
+`k7x2q.example.com` (the script asks you for both; these are just examples):
 
 ```
 NS  r.example.com    -> ns.example.com
 A   ns.example.com   -> <server IP>
-A   sub.example.com  -> <server IP>
+A   k7x2q.example.com  -> <server IP>
 ```
 
 The A record for the subdomain is only needed when this same server serves
@@ -472,10 +491,10 @@ setup only warns and does not stop.
 ## <a name="install"></a>Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
 ```
 
-The one-liner above downloads the script and opens the interactive menu; after install, typing `unbar` opens the menu too. Or with git clone:
+The one-liner above downloads the script and opens the interactive menu; after install, typing `unbar` opens the menu too. The installer is pinned to one exact commit (not the `main` branch) and checks the downloaded script's SHA-256 against the `SHA256SUMS` file published at that same commit before installing; on a mismatch it aborts and leaves any previous version untouched. Or with git clone:
 
 ```bash
 git clone https://github.com/viahamed/unbar-server.git
@@ -486,11 +505,12 @@ sudo bash unbar-server setup
 `setup` installs the script itself at `/usr/local/bin/unbar-server` and
 creates the `unbar` shortcut, so afterwards the `unbar-server` and `unbar`
 commands are available everywhere — every command in this guide works with
-either one. The first setup screen shows the "Unbar by Break The Barriers"
+either one. If you cloned with git, check the hash before running setup:
+`sha256sum -c SHA256SUMS`. The first setup screen shows the "Unbar by Break The Barriers"
 banner, then asks in order: the tunnel zone, **whether the sub file should
 be served by this server or only saved**, (in Caddy mode:) the sub-file
 subdomain and the **HTTPS port** (default 443, 8443 suggested if occupied),
-the subscription file name (default `sub` — served at
+the subscription file name (a random 32-character name by default — served at
 `https://<subdomain>[:port]/<name>`), the server display name and the Let's
 Encrypt email (optional, Caddy mode only).
 
@@ -504,15 +524,16 @@ What the script does itself:
    `/etc/resolv.conf` once and points it to `/run/systemd/resolve/resolv.conf` so the server itself
    keeps resolving; `uninstall` restores all of it). Any other DNS
    holding port 53 is left untouched — setup stops there and tells you its name
-3. Installs the required tools (curl, tar) and Go from go.dev (if version
+3. Installs the required tools (curl, tar) and Go, exactly `go1.25.0`, from go.dev (if version
    1.25+ is not present)
-4. Fetches the latest Soar from the official getlantern/soar GitHub and builds
+4. Fetches Soar, exactly `v0.2.5`, from the official getlantern/soar GitHub and builds
    `soar-server` from source (the official release has no ready-made binary)
 5. Creates the server Ed25519 key (private, 600, at `/etc/unbar-server/key`) —
    only if there is none; running setup again keeps the previous key
 6. A systemd service for `soar-server` on `:53` (separate user, only `CAP_NET_BIND_SERVICE`)
-7. In Caddy mode: installs Caddy from the official caddyserver/caddy GitHub
-   and automatic HTTPS (Let's Encrypt) that serves only the `sub` file
+7. In Caddy mode: installs Caddy, exactly `v2.11.9`, from the official caddyserver/caddy GitHub
+   and automatic HTTPS (Let's Encrypt) that serves only the subscription
+   file
 8. Opens the required ports (only 53 in file mode; 53, 80 and the HTTPS port
    in Caddy mode) in ufw/firewalld if active; otherwise it warns you to open
    them yourself
@@ -538,12 +559,12 @@ examples use `example.com`; replace them with your own domain.
 ### 2) Create the DNS records
 
 Before setup, create these records in your domain's DNS (zone
-`r.example.com` and subdomain `sub.example.com` are just examples):
+`r.example.com` and subdomain `k7x2q.example.com` are just examples):
 
 ```
 NS  r.example.com    -> ns.example.com
 A   ns.example.com   -> <server IP>
-A   sub.example.com  -> <server IP>
+A   k7x2q.example.com  -> <server IP>
 ```
 
 The A record for the subdomain is only needed in Caddy mode. The `ns`
@@ -552,7 +573,7 @@ host is derived from the zone (`r.example.com` → `ns.example.com`).
 ### 3) Install with one line
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
 ```
 
 The installer puts the script at `/usr/local/bin/unbar-server`, creates
@@ -596,11 +617,12 @@ takes the default):
    serves the sub file from this server with Caddy; `n` only saves it
    (file mode).
 3. **Subdomain for the sub file and certificate** (Caddy only) — no
-   default: `sub.example.com` (it must not equal the zone or be under it).
+   default: `k7x2q.example.com` (it must not equal the zone or be under it).
 4. **HTTPS port for serving the sub file [443]** (Caddy only) — Enter
    for 443; if 443 is occupied, 8443 is suggested.
-5. **Subscription file name [sub]** — the subscription file name: Enter
-   for `sub`.
+5. **Subscription file name [random 32-character name]** — the subscription
+   file name: Enter takes the random default (keep the name secret — the
+   subscription link is the credential for using the server).
 6. **Server display name in the app [Break The Barriers]** — the name
    shown in the app.
 7. **Email for Let's Encrypt (optional)** (Caddy only) — for expiry
@@ -623,13 +645,13 @@ Two things to know at this step:
 
 Setup prints two links and the subscription JSON at the end:
 
-- **Subscription link:** e.g. `https://sub.example.com:443/sub` — enter it in
+- **Subscription link:** e.g. `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — enter it in
   the app, under Subscription.
 - **Direct import link (`unbar://...`)** — for direct import into the app.
 - **Subscription JSON** — the JSON served at the link (what the app reads).
 
 The same content is also served with a `.txt` suffix
-(`https://sub.example.com:443/sub.txt`) but is not printed — the
+(`https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-.txt`) but is not printed — the
 extensionless link is enough. If the certificate has not been issued yet
 (DNS just created), wait a few minutes and check status again. In file
 mode there is no link on this server; you put the file on an HTTPS host
@@ -661,8 +683,9 @@ A few notes:
   version with a subscription refresh.
 - Changing `zone` needs a new NS record and changing `sub` needs a new A
   record; the script warns you itself.
-- `rotate-key` invalidates all previous configs and asks for confirmation
-  first; use it only when needed.
+- `rotate-key` invalidates all previous configs and renames the subscription
+  file to a fresh random name (so the old link stops working), and asks for
+  confirmation first; use it only when needed.
 - `logs` defaults to `soar` and shows the last 100 lines.
 
 ### 8) Troubleshooting
@@ -707,7 +730,7 @@ app fetches with one GET. So serving it on this same server is optional:
 - **Caddy (default):** this server serves the file over HTTPS with Caddy.
   You choose the HTTPS port yourself (default 443; if 443 is occupied —
   e.g. by another panel's VLESS inbound — 8443 is suggested and the link
-  becomes `https://sub.example.com:8443/sub`). The certificate is obtained
+  becomes `https://k7x2q.example.com:8443/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-`). The certificate is obtained
   over port 80; if 80 is also occupied, setup automatically falls back to
   file mode.
 - **file:** no web server is installed and no port other than 53 is needed.
@@ -739,25 +762,35 @@ touching them — **it stops or disables no service:**
 
 ## <a name="outputs"></a>Outputs
 
-- **Subscription:** `https://sub.example.com/sub` — a JSON array with one object
+- **Subscription:** `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — a JSON array with one object
   `{"v":1,"name":...,"zone":"r.example.com","pubkey":"...","resolverMode":"DISCOVERY","resolvers":[],"country":"IR"}`
   in exactly the format Unbar (Android and iOS) reads. It is entered in the
   app under Subscription. The same content is also served with a txt suffix:
-  `https://sub.example.com/sub.txt` (for browsers/clients that are
+  `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-.txt` (for browsers/clients that are
   uncomfortable with extensionless files) but is not printed. If the HTTPS port is not 443, the
-  port appears in the link (`https://sub.example.com:8443/sub` — the app
+  port appears in the link (`https://k7x2q.example.com:8443/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — the app
   accepts the port). In file mode there is no link on this server; you host
-  the file yourself. The file name is chosen in `setup` (default `sub`) and
-  later changed with `unbar-server set file <name>`; old files are deleted
-  automatically.
+  the file yourself. The file name is chosen in `setup` (a random
+  32-character name by default) and later changed with
+  `unbar-server set file <name>`; old files are deleted automatically. The
+  name is stored in `/etc/unbar-server/settings` and shown again with
+  `unbar-server show`.
 - **Direct link:** `unbar://<base64url-json>` — for direct import in the app
   (the same JSON, base64url without padding).
+
+**The subscription link is a bearer credential:** anyone who has it can
+route their traffic through your server — never publish it (not in a public
+channel, not in a screenshot). The subdomain also appears in the
+Certificate Transparency logs for the Let's Encrypt certificate, so pick a
+non-obvious subdomain. If the link leaks, run `sudo unbar-server rotate-key`:
+it rotates the key and renames the file to a fresh random name, so the old
+link stops working; get the new link from `unbar-server show`.
 
 ## <a name="auto-regen"></a>Automatic sub-file regeneration
 
 Settings live only in `/etc/unbar-server/settings`. Every command that
 changes a setting (`set`, `rotate-key`, `update`, `setup`) calls `regen` at
-the end and rebuilds the `sub` file; Caddy serves that same file (no cache,
+the end and rebuilds the subscription file; Caddy serves that same file (no cache,
 `Cache-Control: no-store`), so the app picks up the new version with a
 subscription refresh. If you changed the settings by hand:
 
@@ -770,10 +803,16 @@ sudo unbar-server regen
 From script version 2, option **7** in the menu (or `sudo unbar-server update`)
 applies every new change to the server:
 
-1. The newest version of this script is fetched from GitHub and replaces the old one.
+1. The pinned version of this script is fetched from GitHub and its SHA-256
+   is checked against the `SHA256SUMS` file published at the same commit
+   before it replaces the old one; on a mismatch the update does not happen
+   and the old script stays. The previous script is kept at
+   `/usr/local/bin/unbar-server.prev` so a bad new version can be rolled back.
 2. The new version brings everything in line with what it defines: soar-server
-   at its latest version, system tuning, the systemd services and the sub file.
-   Only a service that actually changed is restarted.
+   at exactly `v0.2.5`, Go at exactly `go1.25.0`, Caddy at exactly `v2.11.9`
+   (only installed when missing), system tuning, the systemd services and
+   the sub file. Only a service that actually changed is restarted. The
+   previous soar-server binary is kept at `/usr/local/bin/soar-server.prev`.
 
 Settings and the server key are not touched, and the links stay the same.
 
@@ -781,7 +820,7 @@ Settings and the server key are not touched, and the links stay the same.
 (settings and key are kept), then option 7 from the menu:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
 ```
 
 After that, option 7 is all you need.
@@ -811,7 +850,7 @@ sudo unbar-server set sub sub2.example.com     # change the subdomain (a new A r
 sudo unbar-server set email admin@example.com  # change the Let's Encrypt email
 sudo unbar-server set file subscription        # change the subscription file name
 sudo unbar-server set https-port 8443         # change the HTTPS port serving the sub file (Caddy mode only)
-sudo unbar-server rotate-key                   # new key (previous configs are invalidated!)
+sudo unbar-server rotate-key                   # new key + fresh file name (previous configs are invalidated!)
 sudo unbar-server update                       # full update: script, soar-server, tuning and services
 sudo unbar-server logs [N]                     # last N log lines of both services (default 20)
 sudo unbar-server logs [soar|caddy] [N]        # one service's logs (default 100 lines)
@@ -855,8 +894,8 @@ unbar-server version                   # "unbar-server <version> (api <n>)"
 - Supported architectures: amd64, arm64, armv7.
 - The Soar server by default only connects to public addresses and ports 80
   and 443 (Soar's own default).
-- `rotate-key` invalidates all previous configs; use it only when needed.
-- The `sub` file holds only one server; if one day you want several servers
+- `rotate-key` invalidates all previous configs and renames the subscription file to a fresh random name; use it only when needed.
+- The subscription file holds only one server; if one day you want several servers
   in one file, the same JSON can be turned into an array with several objects.
 
 ## <a name="license"></a>لایسنس / License

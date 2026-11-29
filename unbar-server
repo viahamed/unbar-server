@@ -3,12 +3,15 @@
 #
 # Soar only, no router and no other tunnel.
 # What it does:
-#   1. Fetches the latest soar-server from the official getlantern/soar GitHub repo
+#   1. Fetches soar-server at the pinned version (SOAR_PIN_TAG) from the
+#      official getlantern/soar GitHub repo
 #      (builds it from source with Go, since the official release has no ready binary)
 #   2. Generates the server Ed25519 key and brings its systemd service up on port 53
 #   3. Gets a Let's Encrypt certificate automatically with Caddy for a subdomain
 #      and serves the subscription file at https://<sub-domain>/<file-name>
-#      (the file name is asked during setup; default sub)
+#      (the file name is asked during setup; a random 32-character name by
+#      default — the subscription URL is a bearer credential for using
+#      this server, so its path must not be guessable; see random_subfile)
 #   4. Also prints the direct unbar:// link for import into the app
 #
 # Every settings change goes through this script only, and every
@@ -54,17 +57,27 @@
 # must exist before setup (setup shows them again at the end):
 #   NS  <zone>        -> <ns-host>      (e.g. NS r.example.com -> ns.example.com)
 #   A   <ns-host>     -> <server IP>    (e.g. A  ns.example.com -> 203.0.113.10)
-#   A   <sub-domain>  -> <server IP>    (e.g. A  sub.example.com -> 203.0.113.10)
+#   A   <sub-domain>  -> <server IP>    (e.g. A  k7x2q.example.com -> 203.0.113.10)
 #   (the A record for the subdomain is only needed when this server serves the sub file)
 
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="3"
+VERSION="4"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
-SELF_URL="https://raw.githubusercontent.com/viahamed/unbar-server/main/unbar-server"
+# Self-update source: the release tag v1.0.4, never the moving "main"
+# branch. The downloaded script is verified against the SHA256SUMS file
+# published in the repo at this same tag before it replaces the installed
+# one (see self_update). Tag this commit as v1.0.4 before publishing —
+# until the tag exists the update refuses to replace anything. For the
+# next release, update the tag name here, in install.sh (PINNED_REF)
+# and in the README one-liners, regenerate SHA256SUMS from the release
+# tree, commit, and tag that commit.
+SELF_PIN="v1.0.4"
+SELF_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/unbar-server"
+SELF_SUMS_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/SHA256SUMS"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
 
 ETC_DIR="/etc/unbar-server"
@@ -88,7 +101,10 @@ RESOLVED_STUB_RESOLV="/run/systemd/resolve/stub-resolv.conf"
 
 SOAR_REPO="getlantern/soar"
 CADDY_REPO="caddyserver/caddy"
-SOAR_FALLBACK_TAG="v0.2.5"
+# Pinned dependency versions (item 7, 1.0.4): exact versions, never "latest".
+# Bump these deliberately, with a tested release, when upgrading.
+SOAR_PIN_TAG="v0.2.5"
+CADDY_PIN_TAG="v2.11.9"  # version tested on the server
 
 # ---------- Messages ----------
 
@@ -135,16 +151,34 @@ go_arch() {
     esac
 }
 
-# Latest tag of a GitHub repo; returns the fallback if the API is unavailable
-latest_tag() {
-    local repo="$1" fallback="$2" tag
-    tag="$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null \
-        | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-    if [[ -z "$tag" ]]; then
-        warn "Could not get the latest version of $repo from GitHub; using $fallback"
-        tag="$fallback"
+# A random subscription file name (item 6, 1.0.4): 24 bytes (192 bits,
+# well over the 128-bit minimum) from the kernel CSPRNG (/dev/urandom),
+# base64url-encoded to 32 characters with no padding. The name is stored
+# in the settings file (/etc/unbar-server/settings, mode 600) and shown
+# again with `unbar-server show`; that is where the operator retrieves it.
+random_subfile() {
+    local name
+    name="$(head -c 24 /dev/urandom 2>/dev/null | base64 2>/dev/null | tr -d '\n' | tr '+/' '-_' | tr -d '=')"
+    [[ ${#name} -eq 32 ]] || die "Could not generate a random subscription file name"
+    printf '%s' "$name"
+}
+
+# Verify a downloaded file against the SHA-256 published for it in the
+# repo's SHA256SUMS at the pinned commit: verify_sha256 FILE SUMS_FILE
+# prints nothing on success; on any failure it prints an error and
+# returns non-zero. Callers must fail closed (keep the old version).
+verify_sha256() {
+    local file="$1" sums="$2" expected actual
+    have sha256sum || { error "sha256sum not found; cannot verify a download"; return 1; }
+    [[ -f "$sums" ]] || { error "SHA256SUMS not downloaded; cannot verify a download"; return 1; }
+    expected="$(grep -E '^[0-9a-f]{64}[[:space:]]+\*?unbar-server$' "$sums" | awk '{print $1}' | head -1 || true)"
+    [[ -n "$expected" ]] || { error "SHA256SUMS has no entry for unbar-server; cannot verify a download"; return 1; }
+    actual="$(sha256sum "$file" | awk '{print $1}')"
+    if [[ "$expected" != "$actual" ]]; then
+        error "SHA-256 mismatch for the downloaded unbar-server script (expected $expected, got $actual)"
+        return 1
     fi
-    echo "$tag"
+    return 0
 }
 
 # Read/write settings (the settings file is sourced; values are stored with %q)
@@ -260,7 +294,7 @@ install_prereqs() {
 
 GO_MIN_MAJOR=1
 GO_MIN_MINOR=25
-GO_FALLBACK_VER="go1.25.0"  # if go.dev is unavailable, this version is downloaded directly
+GO_PIN_VER="go1.25.0"  # pinned Go version; bump deliberately, with a tested release
 
 go_is_ok() {
     have go || return 1
@@ -276,14 +310,11 @@ install_go() {
         info "Go is present: $(go version)"
         return 0
     fi
-    local dl_json ver tarball url go_dir
+    local ver tarball url go_dir
     info "Installing Go (needed to build soar-server)..."
-    dl_json="$(curl -fsSL "https://go.dev/dl/?mode=json" 2>/dev/null | head -c 200000 || true)"
-    ver="$(printf '%s' "$dl_json" | grep -o '"version": *"go[0-9.]*"' | head -1 | grep -o 'go[0-9.]*' || true)"
-    if [[ -z "$ver" ]]; then
-        warn "Could not get the Go version from go.dev; using $GO_FALLBACK_VER"
-        ver="$GO_FALLBACK_VER"
-    fi
+    # Pinned version (item 7): never "latest" from go.dev, so a new or
+    # bad upstream Go cannot silently change what is built on the server.
+    ver="$GO_PIN_VER"
     tarball="$ver.linux-$(go_arch).tar.gz"
     url="https://go.dev/dl/$tarball"
     # If an old Go is in /usr/local/go, we do not remove the user's one —
@@ -378,8 +409,6 @@ remove_system_tuning() {
 
 # ---------- Caddy ----------
 
-CADDY_FALLBACK_TAG="v2.11.9"  # version tested on the server; if the GitHub API is unavailable
-
 # Which Caddy binary to run: ours first, then the system one
 resolve_caddy_bin() {
     if [[ -x "$BIN_DIR/unbar-caddy" ]]; then echo "$BIN_DIR/unbar-caddy";
@@ -400,7 +429,8 @@ install_caddy() {
     fi
     local tag arch asset_url tmp
     arch="$(detect_arch)"
-    tag="$(latest_tag "$CADDY_REPO" "$CADDY_FALLBACK_TAG")"
+    # Pinned version (item 7): never "latest" from the GitHub API.
+    tag="$CADDY_PIN_TAG"
     [[ -n "$tag" ]] || die "Could not get the Caddy version from GitHub"
     local ver_tag="${tag#v}"
     # Caddy release file name: caddy_2.x.y_linux_amd64.tar.gz (underscores, not hyphens)
@@ -913,7 +943,7 @@ cmd_setup() {
     fi
 
     if [[ "$serve_mode" == "caddy" ]]; then
-        ask "Subdomain for the sub file and certificate (e.g. sub.example.com)" ""
+        ask "Subdomain for the sub file and certificate (e.g. k7x2q.example.com)" ""
         sub="$REPLY"
         valid_domain "$sub" || die "Invalid subdomain: $sub"
         [[ "$sub" != "$zone" ]] || die "The sub subdomain must not be the same as the zone"
@@ -949,10 +979,15 @@ cmd_setup() {
         sub=""
     fi
 
+    # Subscription file name: a fresh random 32-character name by default
+    # (item 6). A previous name is kept as the default when setup runs
+    # again, so re-running setup does not move the link. The name is stored
+    # in /etc/unbar-server/settings and shown with `unbar-server show`.
+    local subfile_default="${subfile:-$(random_subfile)}"
     if [[ "$serve_mode" == "caddy" ]]; then
-        ask "Subscription file name (served at https://$sub/<name>)" "${subfile:-sub}"
+        ask "Subscription file name (random by default; served at https://$sub/<name>)" "$subfile_default"
     else
-        ask "Subscription file name" "${subfile:-sub}"
+        ask "Subscription file name (random by default)" "$subfile_default"
     fi
     subfile="$REPLY"
     valid_subfile "$subfile" || die "Invalid file name: $subfile"
@@ -989,9 +1024,8 @@ cmd_setup() {
     free_port_53
     install_prereqs
     install_go
-    local tag
-    tag="$(latest_tag "$SOAR_REPO" "$SOAR_FALLBACK_TAG")"
-    install_soar "$tag"
+    # Pinned Soar version (item 7): never "latest" from the GitHub API.
+    install_soar "$SOAR_PIN_TAG"
     ensure_users
     [[ -f "$KEY_FILE" ]] || generate_key
     apply_system_tuning
@@ -1235,6 +1269,7 @@ cmd_set() {
             ;;
         file)
             valid_subfile "$value" || die "Invalid file name: $value"
+            [[ "$value" == "sub" ]] && warn "The name 'sub' is guessable; a random name (the setup default) keeps the subscription URL from being guessed"
             local old_file="$SUB_FILE"
             set_setting SUB_FILE "$value"
             # File mode has no Caddy: do not write a Caddyfile or (re)start it
@@ -1257,13 +1292,28 @@ cmd_rotate_key() {
     warn "A new key invalidates all previous configs (unbar:// and sub)"
     ask_yes_no "Are you sure?" "n" || die "Cancelled"
     generate_key
+    # A leaked subscription URL stays usable as long as the file keeps its
+    # name: rotating the key alone only changes what the URL serves. So the
+    # subscription file is renamed to a fresh random name as well (item 6);
+    # the old file is removed and the Caddyfile is rewritten so the old
+    # link stops working. Get the new link from 'unbar-server show'.
+    local old_file="$SUB_FILE" new_file
+    new_file="$(random_subfile)"
+    set_setting SUB_FILE "$new_file"
+    if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
+        write_caddyfile
+        systemctl reload unbar-caddy 2>/dev/null || systemctl restart unbar-caddy
+    fi
+    [[ "$old_file" != "$new_file" ]] && rm -f "$WEB_ROOT/$old_file" "$WEB_ROOT/$old_file.txt"
     systemctl restart unbar-soar
     regen_sub
-    info "Key changed; get the new link from 'unbar-server show'"
+    info "Key changed and the subscription file was renamed; get the new link from 'unbar-server show'"
 }
 
 # update = bring this server fully up to date with ONE command:
-#   1. fetch the newest unbar-server script from GitHub and switch to it
+#   1. fetch the pinned unbar-server script from GitHub, verify its
+#      SHA-256 against the published SHA256SUMS, and switch to it
+#      (the previous script is kept as unbar-server.prev for rollback)
 #   2. run the new script's reconcile step, which re-applies everything the
 #      current version defines (soar-server version, system tuning, systemd
 #      units, sub file) and restarts only what changed.
@@ -1271,19 +1321,35 @@ cmd_rotate_key() {
 # reconcile() in an idempotent way (safe to run any number of times), so a
 # plain "update" applies it to servers set up with any older version.
 self_update() {  # 0 = a newer script was installed, 1 = already the latest / unavailable
-    local tmp self
+    local tmp sums self
     self="$BIN_DIR/$SCRIPT_NAME"
     tmp="$(mktemp)"
+    sums="$(mktemp)"
+    # Fail closed at every step: a download failure, a bad checksum or a
+    # bad script leaves the installed script untouched and update
+    # continues with the current version (reconcile still runs below).
     if ! curl -fsSL "$SELF_URL" -o "$tmp" 2>/dev/null; then
-        rm -f "$tmp"; warn "Could not download the latest script from GitHub; continuing with this one"; return 1
+        rm -f "$tmp" "$sums"; warn "Could not download the pinned script from GitHub; continuing with this one"; return 1
     fi
     if ! head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash' || ! bash -n "$tmp" 2>/dev/null; then
-        rm -f "$tmp"; warn "The downloaded script is not valid; continuing with this one"; return 1
+        rm -f "$tmp" "$sums"; warn "The downloaded script is not valid; continuing with this one"; return 1
     fi
+    if ! curl -fsSL "$SELF_SUMS_URL" -o "$sums" 2>/dev/null; then
+        rm -f "$tmp" "$sums"; warn "Could not download SHA256SUMS for the pinned release; refusing to install an unverified script and continuing with this one"; return 1
+    fi
+    if ! verify_sha256 "$tmp" "$sums"; then
+        rm -f "$tmp" "$sums"; warn "SHA-256 verification of the downloaded script failed; refusing to install it and continuing with this one"; return 1
+    fi
+    rm -f "$sums"
     if [[ -f "$self" ]] && cmp -s "$tmp" "$self"; then
         rm -f "$tmp"; info "unbar-server script is already the latest (v$VERSION)"; return 1
     fi
     chmod 755 "$tmp"
+    # Rollback: keep the previous script before replacing it, so a bad new
+    # version can be undone by hand (cp back and restart the services).
+    if [[ -f "$self" ]]; then
+        cp -f "$self" "$self.prev" && info "Previous script kept at $self.prev for rollback"
+    fi
     # mv replaces the file atomically (new inode), so a running copy is not disturbed
     mv -f "$tmp" "$self"
     ln -sf "$self" "$BIN_DIR/unbar"
@@ -1294,16 +1360,29 @@ self_update() {  # 0 = a newer script was installed, 1 = already the latest / un
 reconcile() {
     load_settings
     local before after restart_soar=0 tag current
-    # 1) soar-server
-    tag="$(latest_tag "$SOAR_REPO" "$SOAR_FALLBACK_TAG")"
+    # 1) soar-server — pinned version (item 7), never "latest".
+    tag="$SOAR_PIN_TAG"
     current="$(installed_soar_tag)"
     if [[ "$tag" != "$current" || ! -x "$BIN_DIR/soar-server" ]]; then
         info "Updating soar-server: ${current:-none} -> $tag"
         install_go
+        # Rollback: keep the previous binary before replacing it, so a bad
+        # new build can be undone by hand (cp it back and restart unbar-soar).
+        if [[ -x "$BIN_DIR/soar-server" ]]; then
+            cp -f "$BIN_DIR/soar-server" "$BIN_DIR/soar-server.prev" && info "Previous soar-server kept at $BIN_DIR/soar-server.prev for rollback"
+        fi
         install_soar "$tag"
         restart_soar=1
     else
-        info "soar-server is already the latest version ($tag)"
+        info "soar-server is already the pinned version ($tag)"
+    fi
+    # 1b) Caddy — only (re)installed when no Caddy binary is available at
+    # all (an existing Caddy v2 is left untouched, as in setup); a fresh
+    # install uses the pinned version (item 7), never "latest".
+    if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
+        if ! ( resolve_caddy_bin >/dev/null 2>&1 ); then
+            install_caddy
+        fi
     fi
     # 2) system tuning
     apply_system_tuning
