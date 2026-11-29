@@ -42,7 +42,7 @@ A   k7x2q.example.com  -> <IP سرور>
 ## <a name="install-fa"></a>نصب
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
 ```
 
 نصب یک‌خطی بالا اسکریپت را می‌گیرد و منوی تعاملی را باز می‌کند؛ بعد از نصب، با تایپ `unbar` هم منو باز می‌شود. نصب‌کننده به یک کامیت دقیق پین شده است (نه شاخهٔ `main`) و پیش از نصب، هش SHA-256 اسکریپت دانلودشده را با فایل `SHA256SUMS` منتشرشده در همان کامیت چک می‌کند؛ اگر هش نخواند نصب متوقف می‌شود و نسخهٔ قبلی دست نمی‌خورد. یا با git clone:
@@ -85,8 +85,8 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
 6. سرویس systemd برای `soar-server` روی `:53` (کاربر جدا، فقط `CAP_NET_BIND_SERVICE`)
 7. در حالت Caddy: نصب Caddy نسخهٔ دقیق `v2.11.9` از گیت‌هاب رسمی caddyserver/caddy و HTTPS
    خودکار (Let's Encrypt) که فقط فایل سابسکریپشن را سرو می‌کند
-8. باز کردن پورت‌های لازم (فقط 53 در حالت file؛ 53 و 80 و پورت HTTPS در
-   حالت Caddy) در ufw/firewalld اگر فعال باشند؛ وگرنه هشدار می‌دهد که
+8. باز کردن پورت‌های لازم (فقط 53 در حالت file؛ در حالت Caddy: 53، پورت HTTPS
+   و برای سرتیفیکیت 80 و 443 — هر کدام که دست برنامهٔ دیگری نباشد) در ufw/firewalld اگر فعال باشند؛ وگرنه هشدار می‌دهد که
    خودت بازشان کنی
 9. ساخت فایل sub، چاپ لینک‌ها و بررسی DNS (فقط هشدار می‌دهد)
 
@@ -102,6 +102,8 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
 - یک دامنه که به DNS آن دسترسی داری.
 - این پورت‌ها در security group ابر (AWS و...) باز باشند: `53/udp` و
   `53/tcp`، و در حالت Caddy `80/tcp` و پورت HTTPS (پیش‌فرض 443).
+  برای سرتیفیکیت `80/tcp` یا `443/tcp` کافی است؛ اگر 80 بسته است، 443
+  باید باز باشد (بخش [پورت 80 بسته یا اشغال](#port80-fa)).
   اسکریپت اگر ufw یا firewalld فعال باشد خودش بازشان می‌کند؛ وگرنه
   هشدار می‌دهد و خودت باید بازشان کنی.
 - نیازی به تنظیم پورت‌های مجاز مقصد نیست — سرور Soar به‌صورت پیش‌فرض
@@ -124,7 +126,7 @@ A   k7x2q.example.com  -> <IP سرور>
 ### ۳) نصب با یک خط
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
 ```
 
 نصب‌کننده اسکریپت را در `/usr/local/bin/unbar-server` می‌گذارد، میان‌بر
@@ -187,8 +189,11 @@ sudo unbar
 
 دو نکتهٔ مهم در همین مرحله:
 
-- اگر پورت 80 اشغال باشد، ستاپ خودکار به حالت file می‌رود (سرتیفیکیت
-  نمی‌تواند بگیرد) و هیچ سرویسی را متوقف نمی‌کند.
+- سرتیفیکیت اول از پورت 80 گرفته می‌شود؛ اگر 80 بسته یا دست برنامهٔ
+  دیگری باشد، از پورت 443. پورت فایل sub به این ربطی ندارد و هر پورت
+  آزادی را می‌توانی انتخاب کنی. فقط اگر 80 و 443 هر دو دست برنامه‌های
+  دیگر باشند، ستاپ به حالت file می‌رود (جزئیات: [پورت 80 بسته یا
+  اشغال](#port80-fa)).
 - اگر پورت 53 دست یک DNS دیگر باشد، ستاپ همان‌جا می‌ایستد و اسمش را
   می‌گوید؛ خودت باید آن سرویس را خاموش کنی یا سرور دیگری بگیری.
 
@@ -257,6 +262,19 @@ sudo unbar
   اسمش را می‌گوید.
 - **«Link not built yet; run 'unbar-server regen'»** — با
   `sudo unbar-server regen` فایل را بساز.
+- **<a name="port80-fa"></a>پورت 80 بسته یا اشغال** — سرتیفیکیت یا از
+  راه پورت 80 گرفته می‌شود یا از راه پورت 443؛ یکی کافی است. اسکریپت
+  اول 80 را چک می‌کند:
+  - 80 آزاد است: سرتیفیکیت از 80. اگر 80 در فایروال ارائه‌دهنده بسته
+    باشد (از داخل سرور دیده نمی‌شود)، Caddy خودش سراغ 443 می‌رود؛ کافی
+    است 443 روی سرور آزاد و از اینترنت باز باشد.
+  - 80 دست برنامهٔ دیگری است (مثلاً nginx): به آن دست نمی‌زند و
+    سرتیفیکیت از 443 گرفته می‌شود.
+  - پورت فایل sub مستقل است: اگر روی 443 نیست (مثلاً 8443)، Caddy فقط
+    برای چند ثانیهٔ بررسی (و تمدیدها) از 443 استفاده می‌کند.
+  - اگر 80 و 443 هر دو دست برنامه‌های دیگر باشند، سرتیفیکیت خودکار ممکن
+    نیست: ستاپ به حالت file می‌رود و `status` همین را می‌گوید؛ یکی از
+    این دو پورت را آزاد کن.
 
 ### ۹) حذف کامل
 
@@ -280,7 +298,9 @@ sub و میان‌بر `unbar`)؛ تنظیمات و کلید اول در
   می‌کند. پورت HTTPS را خودت انتخاب می‌کنی (پیش‌فرض 443؛ اگر 443 اشغال
   باشد — مثلاً اینباند VLESS یک پنل دیگر — 8443 پیشنهاد می‌شود و لینک
   می‌شود `https://k7x2q.example.com:8443/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-`). سرتیفیکیت با پورت 80
-  گرفته می‌شود؛ اگر 80 هم اشغال باشد، setup خودکار به حالت file می‌رود.
+  گرفته می‌شود؛ اگر 80 اشغال یا بسته باشد، با پورت 443 (مستقل از پورت
+  فایل sub). فقط اگر 80 و 443 هر دو اشغال باشند، setup خودکار به حالت file می‌رود
+  ([پورت 80 بسته یا اشغال](#port80-fa)).
 - **file:** هیچ وب‌سروری نصب نمی‌شود و هیچ پورتی جز 53 لازم نیست.
   فایل در `/var/www/unbar-sub/<نام>` ذخیره می‌شود؛ خودت آن را روی هر
   هاست HTTPS دیگری می‌گذاری (مثلاً همان‌جایی که سایتت هست) و همان لینک
@@ -293,7 +313,8 @@ sub و میان‌بر `unbar`)؛ تنظیمات و کلید اول در
 به آن‌ها دست بزند — **هیچ سرویسی را متوقف یا غیرفعال نمی‌کند:**
 
 - **تانل فقط پورت 53 می‌خواهد** (`53/udp` و `53/tcp`). پورت 80 فقط
-  برای گرفتن سرتیفیکیت لازم است و پورت HTTPS (پیش‌فرض 443) فقط برای
+  برای گرفتن سرتیفیکیت لازم است (اگر دست برنامهٔ دیگری باشد، به آن دست
+  نمی‌زند و سرتیفیکیت از راه 443 گرفته می‌شود) و پورت HTTPS (پیش‌فرض 443) فقط برای
   سرو فایل sub — و هر دو فقط در حالت Caddy. در حالت file هیچ‌کدام
   لازم نیستند. اگر پورتی اشغال باشد (مثلاً 443 دست اینباند VLESS یک
   پنل دیگر باشد)، اسکریپت همان‌جا اسمش را می‌گوید و تو پورت دیگری
@@ -368,7 +389,7 @@ sudo unbar-server regen
 (تنظیمات و کلید حفظ می‌شوند)، بعد از منو گزینهٔ 7 را بزنند:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
 ```
 
 از آن به بعد همان گزینهٔ 7 کافی است.
@@ -491,7 +512,7 @@ setup only warns and does not stop.
 ## <a name="install"></a>Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
 ```
 
 The one-liner above downloads the script and opens the interactive menu; after install, typing `unbar` opens the menu too. The installer is pinned to one exact commit (not the `main` branch) and checks the downloaded script's SHA-256 against the `SHA256SUMS` file published at that same commit before installing; on a mismatch it aborts and leaves any previous version untouched. Or with git clone:
@@ -534,8 +555,8 @@ What the script does itself:
 7. In Caddy mode: installs Caddy, exactly `v2.11.9`, from the official caddyserver/caddy GitHub
    and automatic HTTPS (Let's Encrypt) that serves only the subscription
    file
-8. Opens the required ports (only 53 in file mode; 53, 80 and the HTTPS port
-   in Caddy mode) in ufw/firewalld if active; otherwise it warns you to open
+8. Opens the required ports (only 53 in file mode; in Caddy mode 53, the HTTPS
+   port, and for the certificate 80 and 443 — each unless another program holds it) in ufw/firewalld if active; otherwise it warns you to open
    them yourself
 9. Creates the sub file, prints the links and checks DNS (warns only)
 
@@ -551,6 +572,8 @@ examples use `example.com`; replace them with your own domain.
 - A domain whose DNS you control.
 - These ports open in the cloud security group (AWS etc.): `53/udp` and
   `53/tcp`, and in Caddy mode `80/tcp` and the HTTPS port (default 443).
+  For the certificate `80/tcp` or `443/tcp` is enough; if 80 is closed,
+  443 must be open (see [Port 80 closed or occupied](#port80)).
   The script opens them in ufw or firewalld if active; otherwise it warns
   and you open them yourself.
 - No allowed-destination-ports setting is needed — the Soar server by
@@ -573,7 +596,7 @@ host is derived from the zone (`r.example.com` → `ns.example.com`).
 ### 3) Install with one line
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
 ```
 
 The installer puts the script at `/usr/local/bin/unbar-server`, creates
@@ -636,8 +659,11 @@ defaults and keeps the previous key.
 
 Two things to know at this step:
 
-- If port 80 is occupied, setup automatically falls back to file mode
-  (it cannot get a certificate) and stops no service.
+- The certificate is obtained over port 80 first; if 80 is closed or held
+  by another program, over port 443. The sub file's port has nothing to do
+  with this — pick any free port. Only if 80 and 443 are both held by
+  other programs does setup fall back to file mode (details: [Port 80
+  closed or occupied](#port80)).
 - If port 53 is held by another DNS service, setup stops right there and
   tells you its name; you stop that service yourself or use another server.
 
@@ -708,6 +734,20 @@ A few notes:
   and tells you its name.
 - **"Link not built yet; run 'unbar-server regen'"** — rebuild the file
   with `sudo unbar-server regen`.
+- **<a name="port80"></a>Port 80 closed or occupied** — the certificate is
+  obtained either over port 80 or over port 443; one is enough. The script
+  checks port 80 first:
+  - 80 is free: the certificate comes over 80. If 80 is closed in the
+    provider's firewall (not visible from the server), Caddy falls back to
+    443 by itself; 443 only has to be free on the server and open to the
+    internet.
+  - 80 is held by another program (e.g. nginx): it is left alone and the
+    certificate comes over 443.
+  - The sub file's port is independent: if it is not 443 (e.g. 8443), Caddy
+    uses 443 only for the few seconds of the check (and renewals).
+  - If 80 and 443 are both held by other programs, no automatic
+    certificate is possible: setup falls back to file mode and `status`
+    says so; free one of the two ports.
 
 ### 9) Complete removal
 
@@ -731,8 +771,9 @@ app fetches with one GET. So serving it on this same server is optional:
   You choose the HTTPS port yourself (default 443; if 443 is occupied —
   e.g. by another panel's VLESS inbound — 8443 is suggested and the link
   becomes `https://k7x2q.example.com:8443/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-`). The certificate is obtained
-  over port 80; if 80 is also occupied, setup automatically falls back to
-  file mode.
+  over port 80, or over port 443 when 80 is occupied or closed (whatever
+  port the sub file is on). Only if 80 and 443 are both occupied does setup
+  automatically fall back to file mode ([Port 80 closed or occupied](#port80)).
 - **file:** no web server is installed and no port other than 53 is needed.
   The file is saved at `/var/www/unbar-sub/<name>`; you put it on any other
   HTTPS host yourself (e.g. where your site is) and enter that link in the
@@ -744,7 +785,8 @@ The script is designed to sit alongside the server's other services without
 touching them — **it stops or disables no service:**
 
 - **The tunnel only needs port 53** (`53/udp` and `53/tcp`). Port 80 is
-  only needed to obtain the certificate, and the HTTPS port (default 443)
+  only needed to obtain the certificate (if another program holds it, it is
+  left alone and the certificate is obtained over 443 instead), and the HTTPS port (default 443)
   only to serve the sub file — and both only in Caddy mode. In file mode
   neither is needed. If a port is occupied (e.g. 443 is held by another
   panel's VLESS inbound), the script tells you its name right there and you
@@ -820,7 +862,7 @@ Settings and the server key are not touched, and the links stay the same.
 (settings and key are kept), then option 7 from the menu:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
 ```
 
 After that, option 7 is all you need.

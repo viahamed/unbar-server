@@ -20,7 +20,9 @@
 #
 # No interference: the tunnel only needs port 53. The subscription file is a simple
 # HTTPS fetch — either this server serves it with Caddy (HTTPS port of
-# your choice, default 443; the certificate is fetched on port 80), or it is
+# your choice, default 443; the certificate is fetched on port 80, or on
+# port 443 when port 80 is used by another program or closed — the sub
+# port does not matter for that, see detect_cert_mode), or it is
 # only saved and you put it on any other HTTPS host yourself. The script
 # stops or disables no other service; if a port is taken, it says right there
 # whose it is, and you pick another port or take file mode.
@@ -63,19 +65,19 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="4"
+VERSION="5"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
-# Self-update source: the release tag v1.0.4, never the moving "main"
+# Self-update source: the release tag v1.0.5, never the moving "main"
 # branch. The downloaded script is verified against the SHA256SUMS file
 # published in the repo at this same tag before it replaces the installed
-# one (see self_update). Tag this commit as v1.0.4 before publishing —
+# one (see self_update). Tag this commit as v1.0.5 before publishing —
 # until the tag exists the update refuses to replace anything. For the
 # next release, update the tag name here, in install.sh (PINNED_REF)
 # and in the README one-liners, regenerate SHA256SUMS from the release
 # tree, commit, and tag that commit.
-SELF_PIN="v1.0.4"
+SELF_PIN="v1.0.5"
 SELF_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/unbar-server"
 SELF_SUMS_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/SHA256SUMS"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -603,10 +605,29 @@ EOF
 
 write_caddyfile() {
     load_settings
+    # Port 80 free here -> the same Caddyfile as before (HTTP-01 on 80, and
+    # Caddy's own fallback to TLS-ALPN-01 on 443 if 80 is closed upstream).
+    # Port 80 used by another program -> no HTTP listener and no HTTP-01, so
+    # Caddy starts and gets the certificate on port 443 (TLS-ALPN-01).
+    # The sub file's HTTPS port plays no part in this. See detect_cert_mode.
+    detect_cert_mode
+    if [[ "$CERT_MODE" == "none" ]]; then
+        warn "Certificate: $(cert_mode_text)"
+        warn "Caddy keeps serving with the certificate it already has (if any), but cannot get or renew one until port 80 or 443 is free and open"
+    fi
     {
-        if [[ -n "${EMAIL:-}" ]]; then
+        if [[ -n "${EMAIL:-}" || "$CERT_MODE" != "http" ]]; then
             echo "{"
-            echo "    email $EMAIL"
+            [[ -n "${EMAIL:-}" ]] && echo "    email $EMAIL"
+            if [[ "$CERT_MODE" != "http" ]]; then
+                echo "    # Port 80 is used by another program: no HTTP->HTTPS redirect listener"
+                echo "    # and no HTTP-01; the certificate is fetched on port 443 (TLS-ALPN-01)"
+                echo "    auto_https disable_redirects"
+                echo "    cert_issuer acme {"
+                [[ -n "${EMAIL:-}" ]] && echo "        email $EMAIL"
+                echo "        disable_http_challenge"
+                echo "    }"
+            fi
             echo "}"
             echo
         fi
@@ -672,6 +693,92 @@ port_holders() {  # port_holders udp|tcp 53
         netstat -${proto:0:1}lnp 2>/dev/null | grep ":$port " \
             | sed -n 's/.*[[:space:]][0-9]*\/\([^[:space:]]*\)[[:space:]]*$/\1/p' | sort -u
     fi
+}
+
+# PIDs of our own Caddy (the unbar-caddy service); empty if it is not running
+unbar_caddy_pids() {
+    local main
+    main="$(systemctl show -p MainPID unbar-caddy 2>/dev/null | cut -d= -f2 || true)"
+    [[ "$main" =~ ^[1-9][0-9]*$ ]] || return 0
+    echo "$main"
+    pgrep -P "$main" 2>/dev/null || true
+}
+
+# Names of the processes listening on a TCP port OTHER than our own Caddy
+# (one per line; empty if the port is free). Same as port_holders when our
+# Caddy is not running; otherwise our Caddy's PIDs are left out (by PID, not
+# by name, so another program that is also called "caddy" still counts).
+port_other_holders() {  # port_other_holders 80
+    local port="$1" ours pairs pid name
+    ours="$(unbar_caddy_pids | tr '\n' ' ')"
+    if [[ -z "${ours// /}" ]]; then
+        port_holders tcp "$port"
+        return 0
+    fi
+    ours=" $ours "
+    if have ss; then
+        # users:(("nginx",pid=812,fd=6),("nginx",pid=813,fd=6)) -> "812 nginx"
+        pairs="$({ ss -tlnpH "sport = :$port" 2>/dev/null \
+            || ss -tlnp "sport = :$port" 2>/dev/null | tail -n +2 || true; } \
+            | grep -o '("[^"]*",pid=[0-9]*' \
+            | sed 's/^("\([^"]*\)",pid=\([0-9]*\)$/\2 \1/' || true)"
+    elif have netstat; then
+        pairs="$(netstat -tlnp 2>/dev/null | grep ":$port " \
+            | sed -n 's/.*[[:space:]]\([0-9]*\)\/\([^[:space:]]*\)[[:space:]]*$/\1 \2/p' || true)"
+    else
+        pairs=""
+    fi
+    while read -r pid name; do
+        [[ -n "$pid" ]] || continue
+        [[ "$ours" == *" $pid "* ]] || echo "$name"
+    done <<< "$pairs" | sort -u
+}
+
+# ---------- Certificate challenge (port 80 or port 443) ----------
+# Let's Encrypt checks that we control the subdomain by connecting either to
+# port 80 (HTTP-01) or to port 443 (TLS-ALPN-01); one of the two is enough.
+# The decision depends only on ports 80 and 443 on this server — never on the
+# port the sub file is served on (any free port works; if it is not 443,
+# Caddy opens 443 by itself only for the few seconds of a check):
+#   http    — port 80 is free here (the default, unchanged): Caddy listens on
+#             80 and uses HTTP-01. If 80 is closed upstream (provider
+#             firewall, which cannot be seen from here), Caddy falls back to
+#             TLS-ALPN-01 on 443 by itself — it only needs 443 free here and
+#             open to the internet, so the firewall step opens 443 too
+#   tlsalpn — port 80 is used by another program here (left untouched), 443
+#             is free or ours: no HTTP listener at all, certificate on 443 only
+#   none    — another program holds 80 and another holds 443: no automatic
+#             certificate on this server (setup saves the file only)
+CERT_MODE="http"
+CERT_P80_HOLDERS=""
+CERT_P443_HOLDERS=""
+
+detect_cert_mode() {  # detect_cert_mode -> sets CERT_MODE, CERT_P80_HOLDERS, CERT_P443_HOLDERS
+    CERT_P80_HOLDERS="$(port_other_holders 80 | tr '\n' ' ')"
+    CERT_P80_HOLDERS="${CERT_P80_HOLDERS% }"
+    CERT_P443_HOLDERS="$(port_other_holders 443 | tr '\n' ' ')"
+    CERT_P443_HOLDERS="${CERT_P443_HOLDERS% }"
+    if [[ -z "$CERT_P80_HOLDERS" ]]; then
+        CERT_MODE="http"
+    elif [[ -z "$CERT_P443_HOLDERS" ]]; then
+        CERT_MODE="tlsalpn"
+    else
+        CERT_MODE="none"
+    fi
+}
+
+# One line explaining CERT_MODE (after detect_cert_mode), for status and warnings
+cert_mode_text() {
+    case "$CERT_MODE" in
+        http)
+            if [[ -z "$CERT_P443_HOLDERS" ]]; then
+                echo "port 80 (HTTP-01); port 443 (TLS-ALPN-01) as automatic fallback if 80 is closed by the provider"
+            else
+                echo "port 80 (HTTP-01) only — port 443 is in use by $CERT_P443_HOLDERS, so there is no fallback if port 80 is closed by the provider"
+            fi ;;
+        tlsalpn) echo "port 443 (TLS-ALPN-01) — port 80 is in use by $CERT_P80_HOLDERS; public port 443/tcp must reach this server" ;;
+        none)    echo "not possible — port 80 is in use by $CERT_P80_HOLDERS and port 443 by $CERT_P443_HOLDERS; a certificate needs port 80 or 443 free" ;;
+    esac
 }
 
 # ---------- Server DNS (systemd-resolved) ----------
@@ -829,23 +936,34 @@ free_port_53() {
 }
 
 open_firewall() {  # open_firewall caddy|file [https-port]
-    local mode="${1:-caddy}" https_port="${2:-443}"
+    local mode="${1:-caddy}" https_port="${2:-443}" cert_ports="" p
+    # Certificate ports (see detect_cert_mode), independent of the sub port:
+    # 80 if no other program holds it, and 443 if no other program holds it
+    # (TLS-ALPN-01: the fallback when 80 is closed, or the only way when 80
+    # is taken). A port another program holds is left to that program.
+    if [[ "$mode" == "caddy" ]]; then
+        detect_cert_mode
+        [[ -z "$CERT_P80_HOLDERS" ]] && cert_ports="80/tcp"
+        [[ -z "$CERT_P443_HOLDERS" && "$https_port" != "443" ]] && cert_ports="${cert_ports:+$cert_ports }443/tcp"
+    fi
     if have ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
         ufw allow 53/udp >/dev/null; ufw allow 53/tcp >/dev/null
         if [[ "$mode" == "caddy" ]]; then
-            ufw allow 80/tcp >/dev/null; ufw allow "$https_port/tcp" >/dev/null
+            for p in $cert_ports; do ufw allow "$p" >/dev/null; done
+            ufw allow "$https_port/tcp" >/dev/null
         fi
         info "Required ports opened in ufw"
     elif have firewall-cmd && firewall-cmd --state 2>/dev/null | grep -q running; then
         firewall-cmd --permanent --add-port=53/udp --add-port=53/tcp >/dev/null
         if [[ "$mode" == "caddy" ]]; then
-            firewall-cmd --permanent --add-port=80/tcp --add-port="$https_port/tcp" >/dev/null
+            for p in $cert_ports; do firewall-cmd --permanent --add-port="$p" >/dev/null; done
+            firewall-cmd --permanent --add-port="$https_port/tcp" >/dev/null
         fi
         firewall-cmd --reload >/dev/null
         info "Required ports opened in firewalld"
     else
         if [[ "$mode" == "caddy" ]]; then
-            warn "No active firewall found; open these ports yourself: 53/udp, 53/tcp, 80/tcp, $https_port/tcp"
+            warn "No active firewall found; open these ports yourself: 53/udp, 53/tcp, ${cert_ports:+${cert_ports// /, }, }$https_port/tcp"
         else
             warn "No active firewall found; open these ports yourself: 53/udp, 53/tcp"
         fi
@@ -950,25 +1068,33 @@ cmd_setup() {
         case "$sub" in
             *".$zone") die "The sub subdomain must not be under the tunnel zone (its DNS would go through the tunnel)" ;;
         esac
-        # The certificate is fetched on port 80; if it is taken, Caddy cannot
-        # get a certificate automatically — so the file is only saved (no service is stopped)
-        local holders80
-        holders80="$(port_holders tcp 80 | tr '\n' ' ')"
-        if [[ -n "$holders80" ]]; then
-            warn "Port 80 is held by $holders80; without it I cannot get a certificate automatically — the file will only be saved"
+        # The certificate is fetched on port 80, or on port 443 when another
+        # program holds 80 (see detect_cert_mode); the sub file's port is the
+        # user's free choice and plays no part. No service is stopped; only if
+        # other programs hold both 80 and 443 is the file only saved.
+        detect_cert_mode
+        if [[ "$CERT_MODE" == "none" ]]; then
+            # Same wording as before ("Port 80 is held by"): the bot reads it as "file mode"
+            warn "Port 80 is held by $CERT_P80_HOLDERS and port 443 by $CERT_P443_HOLDERS; a certificate needs port 80 or 443 free — without either I cannot get one automatically, so the file will only be saved"
+            warn "To serve it here instead: free port 80 or 443, then run setup again"
             serve_mode="file"
             sub=""
         else
+            if [[ "$CERT_MODE" == "tlsalpn" ]]; then
+                warn "Port 80 is in use by $CERT_P80_HOLDERS (left untouched); the certificate will be fetched on port 443 instead (TLS-ALPN)"
+                warn "Port 443/tcp must be open to the internet (also in your provider's cloud firewall); if the sub file is on another port, Caddy uses 443 only for the certificate check"
+            fi
             local def_port="443"
-            [[ -n "$(port_holders tcp 443)" ]] && def_port="8443"
+            [[ -n "$CERT_P443_HOLDERS" ]] && def_port="8443"
             ask "HTTPS port for serving the sub file" "$def_port"
             https_port="$REPLY"
             [[ "$https_port" =~ ^[0-9]+$ ]] && [[ "$https_port" -ge 1 && "$https_port" -le 65535 ]] || die "Invalid port: $https_port"
+            [[ "$https_port" != "53" && "$https_port" != "80" ]] || die "Port $https_port cannot be used (53 is the DNS tunnel, 80 is for the certificate)"
             local holders_hp
             holders_hp="$(port_holders tcp "$https_port")"
             if [[ -n "$holders_hp" ]]; then
                 # Our own Caddy (setup run again) is fine
-                if [[ "$holders_hp" == "caddy" ]] && systemctl is-active --quiet unbar-caddy 2>/dev/null; then
+                if [[ -z "$(port_other_holders "$https_port")" ]] && systemctl is-active --quiet unbar-caddy 2>/dev/null; then
                     info "Port $https_port is held by the current Unbar Caddy; it will be replaced at the end of setup"
                 else
                     die "Port $https_port is held by $(printf '%s' "$holders_hp" | tr '\n' ' '); pick another free port"
@@ -1080,6 +1206,8 @@ cmd_status() {
     if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
         echo "  Subdomain:  $SUB_DOMAIN"
         echo "  HTTPS port: $HTTPS_PORT"
+        detect_cert_mode
+        echo "  Certificate: $(cert_mode_text)"
     else
         echo "  Serve mode: file (sub file is only saved, Caddy not installed)"
     fi
@@ -1266,6 +1394,13 @@ cmd_set() {
             systemctl reload unbar-caddy 2>/dev/null || systemctl restart unbar-caddy
             open_firewall caddy "$value"
             warn "Also make sure port $value/tcp is open in your provider's cloud firewall"
+            # The certificate does not depend on the sub port; just say how it is
+            # fetched ("none" was already warned about by write_caddyfile)
+            detect_cert_mode
+            case "$CERT_MODE" in
+                http)    info "Certificate: $(cert_mode_text)" ;;
+                tlsalpn) warn "Certificate: $(cert_mode_text)" ;;
+            esac
             ;;
         file)
             valid_subfile "$value" || die "Invalid file name: $value"
