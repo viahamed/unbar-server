@@ -198,7 +198,7 @@ sudo unbar
 
 - **Subscription link:** مثل `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — آن را در
   اپ، در قسمت Subscription وارد کن.
-- **Direct import link (`unbar://...`)** — برای ایمپورت مستقیم در اپ.
+- **Direct import link (`unbar://...`)** — برای ایمپورت مستقیم در اپ. ایمپورت لینک در اپ یک پنجرهٔ تأیید با نام سرور، zone و اثر انگشت کلید نشان می‌دهد و سرور واردشده هرگز خودکار فعال نمی‌شود.
 - **محتوای JSON سابسکریپشن** — همان JSON که از لینک خوانده می‌شود.
 
 همان محتوا با پسوند `.txt` هم سرو می‌شود
@@ -647,7 +647,7 @@ Setup prints two links and the subscription JSON at the end:
 
 - **Subscription link:** e.g. `https://k7x2q.example.com/aBR75el5kYwTxjJgzoHhXyOSEjy-KGf-` — enter it in
   the app, under Subscription.
-- **Direct import link (`unbar://...`)** — for direct import into the app.
+- **Direct import link (`unbar://...`)** — for direct import into the app. Importing the link in the app shows a confirmation with the server's name, zone, and key fingerprint, and the imported server is never activated automatically.
 - **Subscription JSON** — the JSON served at the link (what the app reads).
 
 The same content is also served with a `.txt` suffix
