@@ -42,7 +42,7 @@ A   k7x2q.example.com  -> <IP سرور>
 ## <a name="install-fa"></a>نصب
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 ```
 
 نصب یک‌خطی بالا اسکریپت را می‌گیرد و منوی تعاملی را باز می‌کند؛ بعد از نصب، با تایپ `unbar` هم منو باز می‌شود. نصب‌کننده به یک کامیت دقیق پین شده است (نه شاخهٔ `main`) و پیش از نصب، هش SHA-256 اسکریپت دانلودشده را با فایل `SHA256SUMS` منتشرشده در همان کامیت چک می‌کند؛ اگر هش نخواند نصب متوقف می‌شود و نسخهٔ قبلی دست نمی‌خورد. یا با git clone:
@@ -76,7 +76,7 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
    تا DNS خود سرور کار کند؛ `uninstall` همه را برمی‌گرداند).
    هر DNS دیگری که 53 را گرفته باشد دست نمی‌خورد — setup همان‌جا
    می‌ایستد و اسمش را می‌گوید
-3. نصب ابزارهای لازم (curl ،tar) و نصب Go نسخهٔ دقیق `go1.25.0` از go.dev (اگر نسخهٔ 1.25+
+3. نصب ابزارهای لازم (curl ،tar) و نصب Go نسخهٔ دقیق `go1.25.0` از go.dev یا میرورها با چک SHA-256 (اگر نسخهٔ 1.25+
    نباشد)
 4. گرفتن Soar نسخهٔ دقیق `v0.2.5` از گیت‌هاب رسمی getlantern/soar و ساخت
    `soar-server` از سورس (ریلیز رسمی باینری آماده ندارد)
@@ -126,7 +126,7 @@ A   k7x2q.example.com  -> <IP سرور>
 ### ۳) نصب با یک خط
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 ```
 
 نصب‌کننده اسکریپت را در `/usr/local/bin/unbar-server` می‌گذارد، میان‌بر
@@ -275,6 +275,16 @@ sudo unbar
   - اگر 80 و 443 هر دو دست برنامه‌های دیگر باشند، سرتیفیکیت خودکار ممکن
     نیست: ستاپ به حالت file می‌رود و `status` همین را می‌گوید؛ یکی از
     این دو پورت را آزاد کن.
+- **<a name="go-download-fa"></a>دانلود Go شکست خورد (مثلاً
+  `curl: (22) ... error: 404` یا 403)** — گوگل دانلود Go را از بعضی
+  کشورها (از جمله سرورهای ایران) نمی‌دهد. از نسخهٔ 1.0.6 اسکریپت به‌ترتیب
+  go.dev، dl.google.com، golang.google.cn و میرورهای aliyun، ustc و nju را
+  امتحان می‌کند و فقط فایلی را نصب می‌کند که SHA-256 آن با هش رسمی ثبت‌شده
+  یکی باشد. اگر همه شکست بخورند، فایل گفته‌شده را روی سیستم دیگری دانلود کن،
+  در `/tmp/` همان سرور بگذار و دستور را دوباره بزن. ماژول‌های Go هم هنگام
+  ساخت soar-server از proxy.golang.org، بعد goproxy.cn و goproxy.io گرفته
+  می‌شوند و چک‌سام‌ها همچنان با sum.golang.org (یا میرور رسمی‌اش
+  sum.golang.google.cn) بررسی می‌شوند.
 
 ### ۹) حذف کامل
 
@@ -389,7 +399,7 @@ sudo unbar-server regen
 (تنظیمات و کلید حفظ می‌شوند)، بعد از منو گزینهٔ 7 را بزنند:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 ```
 
 از آن به بعد همان گزینهٔ 7 کافی است.
@@ -512,7 +522,7 @@ setup only warns and does not stop.
 ## <a name="install"></a>Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 ```
 
 The one-liner above downloads the script and opens the interactive menu; after install, typing `unbar` opens the menu too. The installer is pinned to one exact commit (not the `main` branch) and checks the downloaded script's SHA-256 against the `SHA256SUMS` file published at that same commit before installing; on a mismatch it aborts and leaves any previous version untouched. Or with git clone:
@@ -545,7 +555,7 @@ What the script does itself:
    `/etc/resolv.conf` once and points it to `/run/systemd/resolve/resolv.conf` so the server itself
    keeps resolving; `uninstall` restores all of it). Any other DNS
    holding port 53 is left untouched — setup stops there and tells you its name
-3. Installs the required tools (curl, tar) and Go, exactly `go1.25.0`, from go.dev (if version
+3. Installs the required tools (curl, tar) and Go, exactly `go1.25.0`, from go.dev or a mirror, SHA-256 checked (if version
    1.25+ is not present)
 4. Fetches Soar, exactly `v0.2.5`, from the official getlantern/soar GitHub and builds
    `soar-server` from source (the official release has no ready-made binary)
@@ -596,7 +606,7 @@ host is derived from the zone (`r.example.com` → `ns.example.com`).
 ### 3) Install with one line
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 ```
 
 The installer puts the script at `/usr/local/bin/unbar-server`, creates
@@ -748,6 +758,16 @@ A few notes:
   - If 80 and 443 are both held by other programs, no automatic
     certificate is possible: setup falls back to file mode and `status`
     says so; free one of the two ports.
+- **<a name="go-download"></a>Go download failed (e.g.
+  `curl: (22) ... error: 404` or 403)** — Google refuses Go downloads from
+  some regions (servers in Iran among them). Since 1.0.6 the script tries
+  go.dev, dl.google.com, golang.google.cn and the aliyun, ustc and nju
+  mirrors in turn, and installs only a tarball whose SHA-256 matches the
+  pinned official hash. If all fail, download the named file on another
+  machine, copy it to `/tmp/` on the server and run the command again. Go
+  modules for the soar-server build come from proxy.golang.org, then
+  goproxy.cn and goproxy.io; checksums are still verified against
+  sum.golang.org (or its official mirror sum.golang.google.cn).
 
 ### 9) Complete removal
 
@@ -862,7 +882,7 @@ Settings and the server key are not touched, and the links stay the same.
 (settings and key are kept), then option 7 from the menu:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 ```
 
 After that, option 7 is all you need.

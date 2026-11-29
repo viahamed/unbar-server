@@ -65,19 +65,19 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="5"
+VERSION="6"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
-# Self-update source: the release tag v1.0.5, never the moving "main"
+# Self-update source: the release tag v1.0.6, never the moving "main"
 # branch. The downloaded script is verified against the SHA256SUMS file
 # published in the repo at this same tag before it replaces the installed
-# one (see self_update). Tag this commit as v1.0.5 before publishing —
+# one (see self_update). Tag this commit as v1.0.6 before publishing —
 # until the tag exists the update refuses to replace anything. For the
 # next release, update the tag name here, in install.sh (PINNED_REF)
 # and in the README one-liners, regenerate SHA256SUMS from the release
 # tree, commit, and tag that commit.
-SELF_PIN="v1.0.5"
+SELF_PIN="v1.0.6"
 SELF_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/unbar-server"
 SELF_SUMS_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/SHA256SUMS"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -298,6 +298,104 @@ GO_MIN_MAJOR=1
 GO_MIN_MINOR=25
 GO_PIN_VER="go1.25.0"  # pinned Go version; bump deliberately, with a tested release
 
+# Official SHA-256 of the pinned Go tarballs, one per architecture go_arch()
+# returns (1.0.6), copied from https://go.dev/dl/?mode=json&include=all.
+# A downloaded tarball is used only if it matches, whichever mirror served
+# it. Bump these together with GO_PIN_VER.
+go_tarball_sha256() {
+    case "$1" in
+        go1.25.0.linux-amd64.tar.gz)  echo "2852af0cb20a13139b3448992e69b868e50ed0f8a1e5940ee1de9e19a123b613" ;;
+        go1.25.0.linux-arm64.tar.gz)  echo "05de75d6994a2783699815ee553bd5a9327d8b79991de36e38b66862782f54ae" ;;
+        go1.25.0.linux-armv6l.tar.gz) echo "a5a8f8198fcf00e1e485b8ecef9ee020778bf32a408a4e8873371bfce458cd09" ;;
+        *) return 1 ;;
+    esac
+}
+
+# Where the Go tarball is downloaded from, tried in order (1.0.6). go.dev and
+# dl.google.com refuse downloads from some regions (servers there get
+# 403/404), so mirrors follow. Each must serve <base><tarball>; a mirror is
+# only trusted for bytes that match the pinned SHA-256 above.
+GO_MIRRORS=(
+    "https://go.dev/dl/"
+    "https://dl.google.com/go/"
+    "https://golang.google.cn/dl/"
+    "https://mirrors.aliyun.com/golang/"
+    "https://mirrors.ustc.edu.cn/golang/"
+    "https://mirrors.nju.edu.cn/golang/"
+)
+
+# go_download TARBALL DEST — fetch TARBALL into DEST from the first mirror
+# that serves it with the pinned SHA-256. A copy already placed by hand at
+# /tmp/TARBALL is used first if its hash matches (offline installs). Dies
+# with the list of tried URLs if no mirror works; never keeps a file whose
+# hash does not match.
+go_download() {
+    local tarball="$1" dest="$2" want got base url
+    local -a tried=()
+    want="$(go_tarball_sha256 "$tarball")" \
+        || die "No pinned SHA-256 for $tarball; refusing to install an unverified Go"
+    have sha256sum || die "sha256sum not found; install coreutils first"
+    if [[ -f "/tmp/$tarball" ]]; then
+        got="$(sha256sum "/tmp/$tarball" | awk '{print $1}')"
+        if [[ "$got" == "$want" ]]; then
+            info "Using /tmp/$tarball (SHA-256 verified)"
+            cp -f "/tmp/$tarball" "$dest"
+            return 0
+        fi
+        warn "/tmp/$tarball does not match the pinned SHA-256; ignoring it"
+    fi
+    for base in "${GO_MIRRORS[@]}"; do
+        url="$base$tarball"
+        tried+=("$url")
+        info "Downloading $tarball from $url ..."
+        rm -f "$dest"
+        if ! curl -fsSL --retry 2 --retry-delay 3 --connect-timeout 15 \
+                --speed-limit 1024 --speed-time 60 --max-time 1200 \
+                "$url" -o "$dest"; then
+            warn "Download failed from $url — trying the next mirror"
+            continue
+        fi
+        got="$(sha256sum "$dest" | awk '{print $1}')"
+        if [[ "$got" != "$want" ]]; then
+            warn "SHA-256 mismatch from $url (expected $want, got $got) — discarded, trying the next mirror"
+            continue
+        fi
+        info "SHA-256 verified: $want"
+        return 0
+    done
+    rm -f "$dest"
+    error "Could not download a verified $tarball. Tried:"
+    for url in "${tried[@]}"; do error "  $url"; done
+    error "Download $tarball on another machine (SHA-256 $want),"
+    error "copy it to /tmp/$tarball on this server and run the command again."
+    die "Go download failed"
+}
+
+# Module downloads for the soar-server build (1.0.6). The build fetches
+# soar and golang.org/x modules through GOPROXY and checks them against the
+# sum.golang.org checksum database (GOSUMDB). Both are Google services and
+# may be refused in some regions, so other public proxies follow. "|" (not
+# ",") makes Go try the next proxy on ANY error (403, timeout), not only
+# 404/410. Checksums stay verified: proxies without sumdb support (404 on
+# /sumdb/.../supported) are skipped for sumdb, and goproxy.cn/goproxy.io
+# proxy the same signed sum.golang.org tree. If sum.golang.org itself is
+# unreachable, its official mirror sum.golang.google.cn (same key, built
+# into Go) is used. Values already set in the environment are kept.
+go_module_env() {
+    if [[ -z "${GOPROXY:-}" ]]; then
+        export GOPROXY="https://proxy.golang.org|https://goproxy.cn|https://goproxy.io|direct"
+    else
+        info "Using GOPROXY from the environment: $GOPROXY"
+    fi
+    if [[ -z "${GOSUMDB:-}" ]]; then
+        if ! curl -fsS --connect-timeout 10 --max-time 15 -o /dev/null "https://sum.golang.org/latest" 2>/dev/null \
+            && curl -fsS --connect-timeout 10 --max-time 15 -o /dev/null "https://sum.golang.google.cn/latest" 2>/dev/null; then
+            export GOSUMDB="sum.golang.google.cn"
+            info "sum.golang.org is unreachable; using its official mirror sum.golang.google.cn (checksums are still verified)"
+        fi
+    fi
+}
+
 go_is_ok() {
     have go || return 1
     local ver
@@ -312,13 +410,12 @@ install_go() {
         info "Go is present: $(go version)"
         return 0
     fi
-    local ver tarball url go_dir
+    local ver tarball go_dir dl_dir
     info "Installing Go (needed to build soar-server)..."
     # Pinned version (item 7): never "latest" from go.dev, so a new or
     # bad upstream Go cannot silently change what is built on the server.
     ver="$GO_PIN_VER"
     tarball="$ver.linux-$(go_arch).tar.gz"
-    url="https://go.dev/dl/$tarball"
     # If an old Go is in /usr/local/go, we do not remove the user's one —
     # the fresh version goes elsewhere and only this script's PATH sees it
     go_dir="/usr/local/go"
@@ -328,14 +425,16 @@ install_go() {
     elif [[ -e "$go_dir" && ! -e "$go_dir/VERSION" && ! -d "$go_dir/bin" ]]; then
         go_dir="/usr/local/unbar-go"
     fi
-    info "Downloading $tarball ..."
-    curl -fsSL "$url" -o "/tmp/$tarball"
+    # Download (mirrors + pinned SHA-256, 1.0.6) before touching $go_dir, so
+    # a failed download leaves any existing Go untouched.
+    dl_dir="$(mktemp -d)"
+    go_download "$tarball" "$dl_dir/$tarball" || { rm -rf "$dl_dir"; die "Go download failed"; }
     rm -rf "$go_dir"
-    tar -C /usr/local -xzf "/tmp/$tarball"
+    tar -C /usr/local -xzf "$dl_dir/$tarball"
     if [[ "$go_dir" != "/usr/local/go" ]]; then
         mv /usr/local/go "$go_dir"
     fi
-    rm -f "/tmp/$tarball"
+    rm -rf "$dl_dir"
     export PATH="$go_dir/bin:$PATH"
     # Global symlink only if there is no go in /usr/local/bin (we do not move the user's Go)
     [[ -e /usr/local/bin/go ]] || ln -sf "$go_dir/bin/go" /usr/local/bin/go 2>/dev/null || true
@@ -354,8 +453,9 @@ install_soar() {
     export PATH="/usr/local/go/bin:$PATH"
     export GOTOOLCHAIN=local
     export CGO_ENABLED=0
+    go_module_env
     GOBIN="$BIN_DIR" go install "github.com/$SOAR_REPO/cmd/soar-server@$tag" \
-        || die "Building soar-server failed"
+        || die "Building soar-server failed (if the module download failed, see \"Go download\" in the README troubleshooting)"
     [[ -x "$BIN_DIR/soar-server" ]] || die "soar-server binary was not built"
     set_setting SOAR_TAG "$tag"
     info "soar-server installed: $($BIN_DIR/soar-server 2>&1 | head -1 || true)"

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
 # install.sh — One-line installer for unbar-server:
-#   curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.5/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
 #
 # Fetches the main script, puts it in /usr/local/bin/unbar-server
 # and opens the interactive menu.
 #
 # Pinned release (item 7, 1.0.4): the installer and the script it fetches
-# are pinned to the release tag v1.0.5, never to the moving "main" branch,
+# are pinned to the release tag v1.0.6, never to the moving "main" branch,
 # and the downloaded script's SHA-256 is checked against the SHA256SUMS
 # file published in the repo at that same tag before anything is installed
 # or executed. Any mismatch aborts the install and the previously installed
-# version (if any) stays untouched. Tag this commit as v1.0.5 before
+# version (if any) stays untouched. Tag this commit as v1.0.6 before
 # publishing the installer — until the tag exists the installer refuses
 # to install anything unverified. For the next release, update the tag
 # name here, in unbar-server (SELF_PIN) and in the README one-liners,
@@ -19,7 +19,7 @@
 set -euo pipefail
 
 REPO="viahamed/unbar-server"
-PINNED_REF="v1.0.5"
+PINNED_REF="v1.0.6"
 RAW="https://raw.githubusercontent.com/$REPO/$PINNED_REF"
 INSTALL_PATH="/usr/local/bin/unbar-server"
 
