@@ -55,6 +55,12 @@
 #   sudo unbar-server uninstall --yes  # no confirmation prompt
 #   unbar-server version               # "unbar-server <version> (api <n>)"
 #
+# Self-update (1.0.7): every run (menu and subcommands, except version/help/
+# update/uninstall) first checks the LATEST file on the `latest` branch; if
+# it names a newer release, that release is downloaded, verified against its
+# SHA256SUMS, installed, and run with the same arguments. Messages go to
+# stderr only. Opt out: UNBAR_NO_SELF_UPDATE=1 or --no-self-update.
+#
 # Prerequisites: Linux with systemd, root access, and two DNS records that
 # must exist before setup (setup shows them again at the end):
 #   NS  <zone>        -> <ns-host>      (e.g. NS r.example.com -> ns.example.com)
@@ -65,21 +71,20 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="6"
+VERSION="7"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
-# Self-update source: the release tag v1.0.6, never the moving "main"
-# branch. The downloaded script is verified against the SHA256SUMS file
-# published in the repo at this same tag before it replaces the installed
-# one (see self_update). Tag this commit as v1.0.6 before publishing —
-# until the tag exists the update refuses to replace anything. For the
-# next release, update the tag name here, in install.sh (PINNED_REF)
-# and in the README one-liners, regenerate SHA256SUMS from the release
-# tree, commit, and tag that commit.
-SELF_PIN="v1.0.6"
-SELF_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/unbar-server"
-SELF_SUMS_URL="https://raw.githubusercontent.com/viahamed/unbar-server/$SELF_PIN/SHA256SUMS"
+# Self-update source (1.0.7): the file LATEST on the `latest` branch names
+# the newest release tag (e.g. v1.0.7). The script itself is always
+# downloaded from that TAG (never from a moving branch) and verified against
+# the SHA256SUMS file published at that same tag before it replaces the
+# installed one (see self_update / auto_self_update). SELF_PIN is this
+# script's own release tag and the fallback when LATEST cannot be read.
+# Release steps are documented in the README (maintainers section).
+SELF_PIN="v1.0.7"
+SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
+SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
 
 ETC_DIR="/etc/unbar-server"
@@ -1555,25 +1560,61 @@ cmd_rotate_key() {
 # Rule for future changes: anything a new version adds must be added to
 # reconcile() in an idempotent way (safe to run any number of times), so a
 # plain "update" applies it to servers set up with any older version.
-self_update() {  # 0 = a newer script was installed, 1 = already the latest / unavailable
-    local tmp sums self
+# A release tag as three numbers "X Y Z" (vX.Y.Z only), or non-zero.
+tag_triplet() {
+    [[ "${1:-}" =~ ^v([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})$ ]] || return 1
+    echo "$((10#${BASH_REMATCH[1]})) $((10#${BASH_REMATCH[2]})) $((10#${BASH_REMATCH[3]}))"
+}
+
+# tag_newer A B -> 0 when release tag A is strictly newer than B (numeric vX.Y.Z)
+tag_newer() {
+    local a b
+    a="$(tag_triplet "$1")" || return 1
+    b="$(tag_triplet "$2")" || return 1
+    local -a x y
+    read -r -a x <<< "$a"
+    read -r -a y <<< "$b"
+    local i
+    for i in 0 1 2; do
+        (( x[i] > y[i] )) && return 0
+        (( x[i] < y[i] )) && return 1
+    done
+    return 1
+}
+
+# latest_tag [max-seconds] -> the release tag named by LATEST on the `latest`
+# branch, or non-zero (offline, not found, or not a vX.Y.Z tag).
+latest_tag() {
+    local t="${1:-15}" out
+    have curl || return 1
+    out="$(curl -fsSL --max-time "$t" --retry 0 "$SELF_LATEST_URL" 2>/dev/null | head -n 1 | tr -d '[:space:]')" || return 1
+    tag_triplet "$out" >/dev/null || return 1
+    printf '%s' "$out"
+}
+
+self_update() {  # self_update [TAG [MAX-SECONDS]] — 0 = a newer script was installed, 1 = already the latest / unavailable
+    local ref="${1:-$SELF_PIN}" t="${2:-60}" tmp sums self url sums_url
     self="$BIN_DIR/$SCRIPT_NAME"
-    tmp="$(mktemp)"
+    url="$SELF_REPO_RAW/$ref/unbar-server"
+    sums_url="$SELF_REPO_RAW/$ref/SHA256SUMS"
+    # Temp file next to the installed script (same filesystem), so the final
+    # mv is an atomic rename and a running copy is never half-written.
+    tmp="$(mktemp "$BIN_DIR/.$SCRIPT_NAME.XXXXXX" 2>/dev/null || mktemp)"
     sums="$(mktemp)"
     # Fail closed at every step: a download failure, a bad checksum or a
-    # bad script leaves the installed script untouched and update
-    # continues with the current version (reconcile still runs below).
-    if ! curl -fsSL "$SELF_URL" -o "$tmp" 2>/dev/null; then
-        rm -f "$tmp" "$sums"; warn "Could not download the pinned script from GitHub; continuing with this one"; return 1
+    # bad script leaves the installed script untouched and the caller
+    # continues with the current version.
+    if ! curl -fsSL --max-time "$t" "$url" -o "$tmp" 2>/dev/null; then
+        rm -f "$tmp" "$sums"; warn "Could not download unbar-server $ref from GitHub; continuing with this one (v$VERSION)"; return 1
     fi
     if ! head -n 1 "$tmp" | grep -q '^#!/usr/bin/env bash' || ! bash -n "$tmp" 2>/dev/null; then
-        rm -f "$tmp" "$sums"; warn "The downloaded script is not valid; continuing with this one"; return 1
+        rm -f "$tmp" "$sums"; warn "The downloaded script ($ref) is not valid; continuing with this one (v$VERSION)"; return 1
     fi
-    if ! curl -fsSL "$SELF_SUMS_URL" -o "$sums" 2>/dev/null; then
-        rm -f "$tmp" "$sums"; warn "Could not download SHA256SUMS for the pinned release; refusing to install an unverified script and continuing with this one"; return 1
+    if ! curl -fsSL --max-time "$t" "$sums_url" -o "$sums" 2>/dev/null; then
+        rm -f "$tmp" "$sums"; warn "Could not download SHA256SUMS for $ref; refusing to install an unverified script and continuing with this one (v$VERSION)"; return 1
     fi
     if ! verify_sha256 "$tmp" "$sums"; then
-        rm -f "$tmp" "$sums"; warn "SHA-256 verification of the downloaded script failed; refusing to install it and continuing with this one"; return 1
+        rm -f "$tmp" "$sums"; warn "SHA-256 verification of the downloaded script ($ref) failed; refusing to install it and continuing with this one (v$VERSION)"; return 1
     fi
     rm -f "$sums"
     if [[ -f "$self" ]] && cmp -s "$tmp" "$self"; then
@@ -1588,7 +1629,40 @@ self_update() {  # 0 = a newer script was installed, 1 = already the latest / un
     # mv replaces the file atomically (new inode), so a running copy is not disturbed
     mv -f "$tmp" "$self"
     ln -sf "$self" "$BIN_DIR/unbar"
-    info "unbar-server script updated"
+    info "unbar-server script updated to $ref"
+    return 0
+}
+
+# Self-update on every run (1.0.7): before any command, check LATEST (one
+# try, 5 s). When it names a release newer than this script, download that
+# tag, verify it against that tag's SHA256SUMS, replace the installed script
+# and re-exec it with the same arguments. Every message goes to stderr, so
+# machine output on stdout (status --json, links, ...) stays clean.
+# Offline / bad hash / any failure: one warning, then this version runs.
+# Opt out: UNBAR_NO_SELF_UPDATE=1 or --no-self-update (any position).
+# Loop guard: UNBAR_SELF_UPDATE_DONE=1 is exported after the check, so the
+# re-exec'd script (and anything it starts) does not check again.
+auto_self_update() {
+    [[ -n "${UNBAR_SELF_UPDATE_DONE:-}" ]] && return 0
+    export UNBAR_SELF_UPDATE_DONE=1
+    [[ "${UNBAR_NO_SELF_UPDATE:-}" == "1" ]] && return 0
+    # Only root can replace the installed script, and only the installed
+    # copy updates itself (a script run from a checkout or a test is left alone).
+    [[ "$(id -u)" -eq 0 ]] || return 0
+    local self me tag
+    self="$BIN_DIR/$SCRIPT_NAME"
+    me="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+    [[ -f "$self" && "$me" == "$(readlink -f "$self" 2>/dev/null)" ]] || return 0
+    if ! tag="$(latest_tag 5)"; then
+        warn "Could not check for a newer unbar-server (offline?); continuing with v$VERSION" >&2
+        return 0
+    fi
+    tag_newer "$tag" "$SELF_PIN" || return 0
+    info "A newer unbar-server is available ($SELF_PIN -> $tag); updating..." >&2
+    # short budget (20 s per file) so callers with a timeout (e.g. the bot) are not held up
+    if self_update "$tag" 20 >&2; then
+        exec "$self" "$@"
+    fi
     return 0
 }
 
@@ -1654,7 +1728,12 @@ reconcile() {
 cmd_update() {
     need_root
     load_settings
-    if [[ "${1:-}" != "--no-self-update" ]] && self_update; then
+    local tag
+    # An explicit update always asks LATEST (longer timeout); a release older
+    # than this script is never installed (no downgrade).
+    tag="$(latest_tag 15)" || tag="$SELF_PIN"
+    tag_newer "$tag" "$SELF_PIN" || tag="$SELF_PIN"
+    if [[ "${1:-}" != "--no-self-update" ]] && self_update "$tag"; then
         # Continue with the NEW script, so its reconcile step runs
         exec "$BIN_DIR/$SCRIPT_NAME" update --no-self-update
     fi
@@ -1867,12 +1946,28 @@ usage() {
     echo "  sudo unbar-server links            Sub link and unbar:// link only"
     echo "  sudo unbar-server regen-sub        Same as regen"
     echo "  unbar-server version               Script version and subcommand API level"
+    echo
+    echo "  Every run first updates the script to the latest release (verified with SHA-256)."
+    echo "  Opt out: --no-self-update, or UNBAR_NO_SELF_UPDATE=1 in the environment."
 }
 
 main() {
-    local cmd="${1:-}"
     # bash 4+ is required (printf %q and a few other features)
     [[ "${BASH_VERSINFO[0]:-0}" -ge 4 ]] || die "bash 4 or newer is required (current: $BASH_VERSION)"
+    # --no-self-update (any position) turns off the automatic update for this run
+    # (for `update` it keeps its old meaning: reconcile only, no script download)
+    local -a args=()
+    local a no_su=0
+    for a in "$@"; do
+        if [[ "$a" == "--no-self-update" ]]; then no_su=1; else args+=("$a"); fi
+    done
+    set -- "${args[@]+"${args[@]}"}"
+    local cmd="${1:-}"
+    case "$cmd" in
+        # pure information, `update` (checks LATEST itself) and uninstall: no automatic update
+        version|--version|help|--help|-h|update|uninstall) ;;
+        *) [[ $no_su -eq 1 ]] || auto_self_update "$@" ;;
+    esac
     case "$cmd" in
         setup)      cmd_setup ;;
         status)
@@ -1883,7 +1978,7 @@ main() {
         regen|regen-sub) cmd_regen ;;
         set)        shift; cmd_set "${1:-}" "${2:-}" ;;
         rotate-key) cmd_rotate_key ;;
-        update)     shift; cmd_update "${1:-}" ;;
+        update)     if [[ $no_su -eq 1 ]]; then cmd_update --no-self-update; else cmd_update; fi ;;
         logs)       shift; cmd_logs "${1:-}" "${2:-}" ;;
         restart)    cmd_restart ;;
         uninstall)  shift; cmd_uninstall "${1:-}" ;;

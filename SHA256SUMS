@@ -1,13 +1,12 @@
-# SHA-256 checksums for the pinned unbar-server release (item 7, 1.0.4; 1.0.5; 1.0.6).
-# Published in this repo. install.sh and the script's self-update fetch
-# this file from the pinned tag (PINNED_REF / SELF_PIN) and verify the
-# downloaded unbar-server against it before installing or executing it.
-# Pinned tag: v1.0.6 (tag this commit as v1.0.6; until the tag exists the
-# installer and self-update refuse to install anything unverified).
-# NOTE: these hashes are for the files in this tree. For the next release,
-# update the tag name in install.sh, unbar-server and the README
-# one-liners, regenerate this file with
-# "sha256sum unbar-server install.sh > SHA256SUMS", commit, and tag that
-# commit — so the pin, the hashes and the files all describe one release.
-0f2e086a315ed7d2c6f0eefafdf1d3994ca653b14b2ed2025909cec9ab13f671  unbar-server
-d5fb9bda76c235a3c14d417ffce32df99eabbdd4270650f296a6ee208c05cb91  install.sh
+# SHA-256 checksums for the unbar-server release named below (item 7, 1.0.4; ... 1.0.7).
+# Published in this repo. install.sh and the script's self-update read the
+# release tag from LATEST (on the `latest` branch), fetch this file from that
+# tag and verify the downloaded unbar-server against it before installing or
+# executing it.
+# Release: v1.0.7 (this commit is tagged v1.0.7 and the `latest` branch points at it).
+# For the next release follow the README maintainers section: bump VERSION,
+# SELF_PIN, PINNED_REF and LATEST, regenerate this file with
+# "sha256sum unbar-server install.sh > SHA256SUMS" (then re-add this header),
+# commit on main, tag the commit, then move the `latest` branch to it.
+d2d6bf4ba9cf97a9ea10c8c54f6d85175b1325333b553c10258fa3514c7c8427  unbar-server
+45aa81b4e5918f984bdb77f5b462ce996c83e396fe10f325c722d4a4f3c550c9  install.sh

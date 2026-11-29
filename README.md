@@ -21,6 +21,7 @@
 - [به‌روزرسانی](#update-fa)
 - [دستورها](#commands-fa)
 - [نکته‌ها](#notes-fa)
+- [برای نگه‌دارندگان: انتشار نسخهٔ تازه (انگلیسی)](#maintainers)
 - [لایسنس / License](#license)
 
 ## <a name="dns-fa"></a>قبل از نصب — رکوردهای DNS
@@ -42,10 +43,10 @@ A   k7x2q.example.com  -> <IP سرور>
 ## <a name="install-fa"></a>نصب
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/install.sh | sudo bash
 ```
 
-نصب یک‌خطی بالا اسکریپت را می‌گیرد و منوی تعاملی را باز می‌کند؛ بعد از نصب، با تایپ `unbar` هم منو باز می‌شود. نصب‌کننده به یک کامیت دقیق پین شده است (نه شاخهٔ `main`) و پیش از نصب، هش SHA-256 اسکریپت دانلودشده را با فایل `SHA256SUMS` منتشرشده در همان کامیت چک می‌کند؛ اگر هش نخواند نصب متوقف می‌شود و نسخهٔ قبلی دست نمی‌خورد. یا با git clone:
+نصب یک‌خطی بالا اسکریپت را می‌گیرد و منوی تعاملی را باز می‌کند؛ بعد از نصب، با تایپ `unbar` هم منو باز می‌شود. این لینک هیچ‌وقت عوض نمی‌شود و همیشه آخرین نسخه را نصب می‌کند: نصب‌کننده تگ آخرین نسخه را از فایل `LATEST` (شاخهٔ `latest`) می‌خواند، اسکریپت را از همان تگ می‌گیرد و پیش از نصب، هش SHA-256 آن را با فایل `SHA256SUMS` منتشرشده در همان تگ چک می‌کند؛ اگر هش نخواند نصب متوقف می‌شود و نسخهٔ قبلی دست نمی‌خورد. اسکریپت نصب‌شده هم هر بار که اجرا می‌شود خودش را به آخرین نسخه به‌روز می‌کند (جزئیات در [به‌روزرسانی](#update-fa)). یا با git clone:
 
 ```bash
 git clone https://github.com/viahamed/unbar-server.git
@@ -126,7 +127,7 @@ A   k7x2q.example.com  -> <IP سرور>
 ### ۳) نصب با یک خط
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/install.sh | sudo bash
 ```
 
 نصب‌کننده اسکریپت را در `/usr/local/bin/unbar-server` می‌گذارد، میان‌بر
@@ -379,11 +380,26 @@ sudo unbar-server regen
 
 ## <a name="update-fa"></a>به‌روزرسانی
 
+**به‌روزرسانی خودکار اسکریپت (از نسخهٔ 1.0.7):** هر بار که `unbar-server`
+یا `unbar` اجرا می‌شود (منو و همهٔ دستورها، جز `version`، `help`،
+`update` و `uninstall`)، اسکریپت اول فایل `LATEST` را از شاخهٔ `latest`
+می‌خواند (یک بار، حداکثر ۵ ثانیه). اگر نسخهٔ تازه‌تری منتشر شده باشد، همان
+تگ را دانلود می‌کند، هش SHA-256 آن را با `SHA256SUMS` همان تگ چک می‌کند،
+جای اسکریپت نصب‌شده می‌گذارد (قبلی در `unbar-server.prev` می‌ماند) و همان
+دستور را با همان ورودی‌ها با نسخهٔ تازه اجرا می‌کند. اگر اینترنت نباشد یا
+هش نخواند، فقط یک هشدار می‌دهد و با نسخهٔ فعلی ادامه می‌دهد. پیام‌های این
+مرحله فقط روی stderr می‌روند، پس خروجی `status --json` و `links` تمیز
+می‌ماند. برای خاموش کردنش: `UNBAR_NO_SELF_UPDATE=1` در محیط، یا
+`--no-self-update` در دستور (مثلاً `sudo unbar-server status --no-self-update`).
+این مرحله فقط خود اسکریپت را عوض می‌کند؛ برای اعمال تغییرات روی سرور
+(soar-server، سرویس‌ها و ...) همچنان گزینهٔ 7 لازم است.
+
 از نسخهٔ 2 اسکریپت، فقط با گزینهٔ **7** منو (یا `sudo unbar-server update`)
 همهٔ تغییرات جدید روی سرور اعمال می‌شود:
 
-1. اسکریپت نسخهٔ پین‌شده از GitHub گرفته می‌شود و پیش از جایگزینی، هش
-   SHA-256 آن با فایل `SHA256SUMS` منتشرشده در همان کامیت چک می‌شود؛ اگر
+1. آخرین نسخهٔ اسکریپت (تگی که `LATEST` نام می‌برد) از GitHub گرفته می‌شود
+   و پیش از جایگزینی، هش SHA-256 آن با فایل `SHA256SUMS` منتشرشده در همان
+   تگ چک می‌شود؛ اگر
    هش نخواند به‌روزرسانی انجام نمی‌شود و اسکریپت قبلی می‌ماند. اسکریپت
    قبلی در `/usr/local/bin/unbar-server.prev` نگه داشته می‌شود تا اگر
    نسخهٔ تازه خراب بود برگردانی‌اش.
@@ -395,14 +411,14 @@ sudo unbar-server regen
 
 تنظیمات و کلید سرور دست نمی‌خورند و لینک‌ها عوض نمی‌شوند.
 
-**سرورهایی که با نسخهٔ 1 نصب شده‌اند** یک بار باید خط نصب را دوباره بزنند
+**سرورهایی که با نسخهٔ 1 یا با 1.0.4 تا 1.0.6 نصب شده‌اند** (آن نسخه‌ها به تگ خودشان پین بودند و خودکار به‌روز نمی‌شوند) یک بار باید خط نصب را دوباره بزنند
 (تنظیمات و کلید حفظ می‌شوند)، بعد از منو گزینهٔ 7 را بزنند:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/install.sh | sudo bash
 ```
 
-از آن به بعد همان گزینهٔ 7 کافی است.
+از آن به بعد اسکریپت خودش به‌روز می‌ماند و برای سرور همان گزینهٔ 7 کافی است.
 
 **تیونینگ سیستم (از نسخهٔ 2):** بافرهای UDP کرنل بزرگ‌تر می‌شوند تا
 وقتی کوئری‌های زیادی هم‌زمان از ریزالورها می‌رسند، کرنل بی‌صدا دورشان
@@ -501,6 +517,7 @@ Repo: https://github.com/viahamed/unbar-server
 - [Updating](#update)
 - [Commands](#commands)
 - [Notes](#notes)
+- [Maintainers: releasing a new version](#maintainers)
 - [License](#license)
 
 ## <a name="dns"></a>Before installing — DNS records
@@ -522,10 +539,10 @@ setup only warns and does not stop.
 ## <a name="install"></a>Installation
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/install.sh | sudo bash
 ```
 
-The one-liner above downloads the script and opens the interactive menu; after install, typing `unbar` opens the menu too. The installer is pinned to one exact commit (not the `main` branch) and checks the downloaded script's SHA-256 against the `SHA256SUMS` file published at that same commit before installing; on a mismatch it aborts and leaves any previous version untouched. Or with git clone:
+The one-liner above downloads the script and opens the interactive menu; after install, typing `unbar` opens the menu too. This link never changes and always installs the latest release: the installer reads the latest release tag from the `LATEST` file (on the `latest` branch), downloads the script from that tag and checks its SHA-256 against the `SHA256SUMS` file published at that same tag before installing; on a mismatch it aborts and leaves any previous version untouched. The installed script then updates itself to the latest release every time it runs (details under [Updating](#update)). Or with git clone:
 
 ```bash
 git clone https://github.com/viahamed/unbar-server.git
@@ -606,7 +623,7 @@ host is derived from the zone (`r.example.com` → `ns.example.com`).
 ### 3) Install with one line
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/install.sh | sudo bash
 ```
 
 The installer puts the script at `/usr/local/bin/unbar-server`, creates
@@ -862,12 +879,27 @@ sudo unbar-server regen
 
 ## <a name="update"></a>Updating
 
+**Automatic script update (from 1.0.7):** every time `unbar-server` or
+`unbar` runs (the menu and every command except `version`, `help`, `update`
+and `uninstall`), the script first reads the `LATEST` file on the `latest`
+branch (one try, at most 5 seconds). If a newer release is published, it
+downloads that tag, checks its SHA-256 against that tag's `SHA256SUMS`,
+replaces the installed script (the old one is kept as `unbar-server.prev`)
+and runs the same command with the same arguments on the new version. When
+offline or on a hash mismatch it prints one warning and carries on with the
+current version. These messages go to stderr only, so the output of
+`status --json` and `links` stays clean. To turn it off: set
+`UNBAR_NO_SELF_UPDATE=1` in the environment, or add `--no-self-update` to
+the command (e.g. `sudo unbar-server status --no-self-update`). This step
+only replaces the script itself; to apply changes to the server (soar-server,
+services, ...) option 7 is still what you run.
+
 From script version 2, option **7** in the menu (or `sudo unbar-server update`)
 applies every new change to the server:
 
-1. The pinned version of this script is fetched from GitHub and its SHA-256
-   is checked against the `SHA256SUMS` file published at the same commit
-   before it replaces the old one; on a mismatch the update does not happen
+1. The latest release of this script (the tag `LATEST` names) is fetched
+   from GitHub and its SHA-256 is checked against the `SHA256SUMS` file
+   published at that same tag before it replaces the old one; on a mismatch the update does not happen
    and the old script stays. The previous script is kept at
    `/usr/local/bin/unbar-server.prev` so a bad new version can be rolled back.
 2. The new version brings everything in line with what it defines: soar-server
@@ -878,14 +910,14 @@ applies every new change to the server:
 
 Settings and the server key are not touched, and the links stay the same.
 
-**Servers installed with version 1** need to run the install line once more
+**Servers installed with version 1, or with 1.0.4–1.0.6** (those were pinned to their own tag and do not update themselves), need to run the install line once more
 (settings and key are kept), then option 7 from the menu:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/v1.0.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/install.sh | sudo bash
 ```
 
-After that, option 7 is all you need.
+After that the script keeps itself up to date, and option 7 is all the server needs.
 
 **System tuning (from version 2):** the kernel's UDP buffers are enlarged so
 that bursts of queries arriving from many resolvers at once are not silently
@@ -959,6 +991,39 @@ unbar-server version                   # "unbar-server <version> (api <n>)"
 - `rotate-key` invalidates all previous configs and renames the subscription file to a fresh random name; use it only when needed.
 - The subscription file holds only one server; if one day you want several servers
   in one file, the same JSON can be turned into an array with several objects.
+
+## <a name="maintainers"></a>Maintainers: releasing a new version
+
+The install link (`…/latest/install.sh`) never changes. The `latest` **branch**
+(not a tag) always points at the newest release commit, and that commit's
+`LATEST` file names its release tag. Installers and installed scripts read
+`https://raw.githubusercontent.com/viahamed/unbar-server/latest/LATEST`, then
+download `unbar-server` and `SHA256SUMS` from **that tag** and verify the
+SHA-256 before installing. Because every installed script follows `LATEST`,
+whatever the `latest` branch points at reaches every server on its next run:
+only move it to a tested, release-quality commit.
+
+For release `vX.Y.Z` (example: `v1.0.8`):
+
+1. In `unbar-server`: bump `VERSION` and set `SELF_PIN="vX.Y.Z"`. Anything
+   the server needs goes into `reconcile()` idempotently.
+2. In `install.sh`: set `PINNED_REF="vX.Y.Z"` (the fallback when `LATEST`
+   cannot be read).
+3. Write the tag into `LATEST`: `echo vX.Y.Z > LATEST`.
+4. Regenerate the checksums (keep the comment header at the top):
+   `sha256sum unbar-server install.sh` → replace the two hash lines in `SHA256SUMS`.
+5. Check: `bash -n unbar-server install.sh`, `shellcheck unbar-server install.sh`.
+6. Commit all of it on `main` in **one** commit and push.
+7. Tag that commit (lightweight tag, never moved afterwards): `git tag vX.Y.Z && git push origin vX.Y.Z`.
+8. **Last**, fast-forward the `latest` branch to the same commit:
+   `git push origin vX.Y.Z^{commit}:refs/heads/latest`.
+   Until this step nothing changes for users; after it, new installs and
+   every installed script move to `vX.Y.Z`.
+9. Verify: `curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/LATEST`
+   prints `vX.Y.Z` (the raw CDN can lag up to ~5 minutes after a push).
+
+Rolling back: never move or delete a published tag. Publish a fixed
+`vX.Y.(Z+1)` the same way (installed scripts never downgrade).
 
 ## <a name="license"></a>لایسنس / License
 
