@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/unbar-logo-dark.png">
+    <img src="assets/unbar-logo-light.png" alt="Unbar" width="320">
+  </picture>
+</p>
+
 <div dir="rtl" lang="fa">
 
 # unbar-server — راه‌اندازی سرور Soar برای Unbar
