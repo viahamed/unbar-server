@@ -79,7 +79,7 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
    می‌ایستد و اسمش را می‌گوید
 3. نصب ابزارهای لازم (curl ،tar) و نصب Go نسخهٔ دقیق `go1.25.0` از go.dev یا میرورها با چک SHA-256 (اگر نسخهٔ 1.25+
    نباشد)
-4. گرفتن Soar نسخهٔ دقیق `v0.2.5` از گیت‌هاب رسمی getlantern/soar و ساخت
+4. گرفتن Soar نسخهٔ دقیق `v0.2.6` از گیت‌هاب رسمی getlantern/soar و ساخت
    `soar-server` از سورس (ریلیز رسمی باینری آماده ندارد)
 5. ساخت کلید Ed25519 سرور (خصوصی 600 در `/etc/unbar-server/key`) —
    فقط اگر نباشد؛ اجرای دوبارهٔ setup کلید قبلی را نگه می‌دارد
@@ -404,7 +404,7 @@ sudo unbar-server regen
    قبلی در `/usr/local/bin/unbar-server.prev` نگه داشته می‌شود تا اگر
    نسخهٔ تازه خراب بود برگردانی‌اش.
 2. نسخهٔ جدید همه‌چیز را با تعریف خودش هماهنگ می‌کند: soar-server نسخهٔ
-   دقیق `v0.2.5`، Go نسخهٔ دقیق `go1.25.0`، Caddy نسخهٔ دقیق `v2.11.9`
+   دقیق `v0.2.6`، Go نسخهٔ دقیق `go1.25.0`، Caddy نسخهٔ دقیق `v2.11.9`
    (فقط وقتی نصب نیست)، تیونینگ سیستم، سرویس‌های systemd و فایل sub.
    فقط سرویسی که واقعاً عوض شده ری‌استارت می‌شود. باینری قبلی soar-server
    در `/usr/local/bin/soar-server.prev` نگه داشته می‌شود.
@@ -574,7 +574,7 @@ What the script does itself:
    holding port 53 is left untouched — setup stops there and tells you its name
 3. Installs the required tools (curl, tar) and Go, exactly `go1.25.0`, from go.dev or a mirror, SHA-256 checked (if version
    1.25+ is not present)
-4. Fetches Soar, exactly `v0.2.5`, from the official getlantern/soar GitHub and builds
+4. Fetches Soar, exactly `v0.2.6`, from the official getlantern/soar GitHub and builds
    `soar-server` from source (the official release has no ready-made binary)
 5. Creates the server Ed25519 key (private, 600, at `/etc/unbar-server/key`) —
    only if there is none; running setup again keeps the previous key
@@ -903,7 +903,7 @@ applies every new change to the server:
    and the old script stays. The previous script is kept at
    `/usr/local/bin/unbar-server.prev` so a bad new version can be rolled back.
 2. The new version brings everything in line with what it defines: soar-server
-   at exactly `v0.2.5`, Go at exactly `go1.25.0`, Caddy at exactly `v2.11.9`
+   at exactly `v0.2.6`, Go at exactly `go1.25.0`, Caddy at exactly `v2.11.9`
    (only installed when missing), system tuning, the systemd services and
    the sub file. Only a service that actually changed is restarted. The
    previous soar-server binary is kept at `/usr/local/bin/soar-server.prev`.

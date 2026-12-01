@@ -71,7 +71,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="7"
+VERSION="8"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -82,7 +82,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.7"
+SELF_PIN="v1.0.8"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -110,7 +110,7 @@ SOAR_REPO="getlantern/soar"
 CADDY_REPO="caddyserver/caddy"
 # Pinned dependency versions (item 7, 1.0.4): exact versions, never "latest".
 # Bump these deliberately, with a tested release, when upgrading.
-SOAR_PIN_TAG="v0.2.5"
+SOAR_PIN_TAG="v0.2.6"
 CADDY_PIN_TAG="v2.11.9"  # version tested on the server
 
 # ---------- Messages ----------
