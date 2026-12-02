@@ -71,7 +71,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="8"
+VERSION="9"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -82,7 +82,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.8"
+SELF_PIN="v1.0.9"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -196,6 +196,8 @@ load_settings() {
     : "${ZONE:?ZONE is missing from settings}"
     # SUB_DOMAIN stays empty in file mode (the file is not served on this server)
     : "${SUB_DOMAIN:=}" "${NAME:=Break The Barriers}" "${EMAIL:=}" "${SUB_FILE:=sub}" "${SERVE_MODE:=caddy}" "${HTTPS_PORT:=443}"
+    # LISTEN_IP (1.0.9): empty = soar listens on every address (":53", as before)
+    : "${LISTEN_IP:=}" "${LISTEN_IP_AUTO:=}"
 }
 
 get_setting() {  # get_setting KEY -> value or empty string
@@ -679,11 +681,34 @@ ensure_users() {
     chmod 755 "$WEB_ROOT"
 }
 
+# Hardening (1.0.9), each line only where this systemd knows it:
+#   ProtectSystem=strict (232+, else full) and ProtectHome: soar only reads its key
+#   CapabilityBoundingSet: the only capability is binding port 53 (only when the
+#     service runs as the unbar user; root without CAP_DAC_OVERRIDE could not read the key)
+soar_hardening_lines() {
+    local sv
+    sv="$(systemd_version)"
+    echo "ProtectHome=yes"
+    if [[ "$sv" -ge 232 ]]; then echo "ProtectSystem=strict"; else echo "ProtectSystem=full"; fi
+    if [[ "$sv" -ge 229 ]]; then echo "CapabilityBoundingSet=CAP_NET_BIND_SERVICE"; fi
+}
+
+# The key as a systemd credential (LoadCredential + %d, systemd 248+): systemd
+# reads it and hands the service a private copy; older systemd reads the file directly.
+soar_uses_credential() { [[ "$(systemd_version)" -ge 248 ]]; }
+
 write_soar_unit() {
     load_settings
-    local svc_user caps
+    local svc_user caps key_arg cred_line="" listen hard
     svc_user="$(run_user "$SOAR_USER")"
     caps="$(ambient_caps_line)"
+    hard="$(soar_hardening_lines)"
+    listen="$(soar_listen_arg)"
+    key_arg="$KEY_FILE"
+    if soar_uses_credential; then
+        cred_line="LoadCredential=key:$KEY_FILE"
+        key_arg="%d/key"
+    fi
     cat > "$SOAR_UNIT" <<EOF
 [Unit]
 Description=Unbar Soar DNS tunnel server
@@ -694,13 +719,15 @@ Wants=network-online.target
 Type=simple
 User=$svc_user
 Group=$svc_user
-ExecStart=$BIN_DIR/soar-server -zone $ZONE -key-file $KEY_FILE -listen :53
+$cred_line
+ExecStart=$BIN_DIR/soar-server -zone $ZONE -key-file $key_arg -listen $listen
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=1048576
 NoNewPrivileges=true
 PrivateTmp=true
 $caps
+$hard
 
 [Install]
 WantedBy=multi-user.target
@@ -780,6 +807,119 @@ Environment=XDG_CONFIG_HOME=$ETC_DIR/caddy
 WantedBy=multi-user.target
 EOF
     systemctl daemon-reload
+}
+
+# ---------- Listen address (1.0.9) ----------
+# With LISTEN_IP empty soar-server listens on every address (":53", as before).
+# With LISTEN_IP set it binds only that address, which leaves the
+# systemd-resolved stub on 127.0.0.53/127.0.0.54 alone (nothing in resolved
+# is changed). On clouds with 1:1 NAT (AWS, GCP, many VPS) the public IP is
+# not on the interface: the address to bind is the interface address the
+# default route uses, which is what default_route_ip returns.
+default_route_ip() {  # IPv4 source address of the default route, or empty
+    have ip || return 0
+    ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -1 || true
+}
+
+ip_on_host() {  # ip_on_host 10.0.0.5 -> 0 if that address is on an interface here
+    have ip || return 1
+    ip -4 -o addr show 2>/dev/null | grep -q " inet $1/"
+}
+
+valid_ipv4() {
+    [[ "${1:-}" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    local o
+    for o in "${BASH_REMATCH[@]:1}"; do [[ "$o" -le 255 ]] || return 1; done
+}
+
+soar_listen_arg() {
+    if [[ -n "${LISTEN_IP:-}" ]]; then echo "$LISTEN_IP:53"; else echo ":53"; fi
+}
+
+# Programs holding udp/53 in a way that clashes with binding IP:53: on that
+# address itself or on a wildcard. Loopback-only stubs (127.0.0.53/54) do not
+# count. Without ss every holder counts (the safe answer).
+port53_clash_holders() {  # port53_clash_holders 10.0.0.5
+    local ip="$1"
+    if ! have ss; then
+        port_holders udp 53
+        return 0
+    fi
+    { ss -ulnpH "sport = :53" 2>/dev/null \
+        || ss -ulnp "sport = :53" 2>/dev/null | tail -n +2 || true; } \
+        | awk -v ip="$ip" '{
+            a = ""
+            for (i = 1; i <= NF; i++) if ($i ~ /:53$/) { a = $i; break }
+            sub(/:53$/, "", a); gsub(/[][]/, "", a); sub(/%.*/, "", a)
+            if (a == ip || a == "0.0.0.0" || a == "*" || a == "::") print
+        }' \
+        | sed -n 's/.*users:(("\([^"]*\)".*/\1/p' | sort -u
+}
+
+# reconcile: an address picked automatically follows the server if its
+# interface address changed (a new private IP after a stop/start); an
+# address the user set by hand is only warned about.
+reconcile_listen_ip() {
+    [[ -n "${LISTEN_IP:-}" ]] || return 0
+    ip_on_host "$LISTEN_IP" && return 0
+    local now
+    now="$(default_route_ip)"
+    if [[ "${LISTEN_IP_AUTO:-}" == "1" && -n "$now" ]]; then
+        warn "Listen address $LISTEN_IP is no longer on this server; switching to $now"
+        set_setting LISTEN_IP "$now"
+        LISTEN_IP="$now"
+    else
+        warn "Listen address $LISTEN_IP is not on this server; soar cannot start on it. Fix with: unbar-server set listen all"
+    fi
+}
+
+# ---------- soar health check and rollback (1.0.9) ----------
+# soar_started: unbar-soar came up on the installed binary and stayed up: one
+# process that logged msg=serving itself, runs $BIN_DIR/soar-server, and is
+# still the service's process SOAR_WATCH seconds later. A crash loop restarts
+# it under a new PID, so an old process's log line cannot pass.
+SOAR_WATCH="${UNBAR_SOAR_WATCH:-15}"
+
+soar_main_pid() { systemctl show -p MainPID unbar-soar 2>/dev/null | cut -d= -f2 || true; }
+
+soar_started() {
+    local pid i
+    pid="$(soar_main_pid)"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    if have journalctl; then
+        for ((i = 0; i < 20; i++)); do
+            journalctl _PID="$pid" -q --no-pager 2>/dev/null | grep -q 'msg=serving' && break
+            sleep 1
+        done
+        journalctl _PID="$pid" -q --no-pager 2>/dev/null | grep -q 'msg=serving' || return 1
+    fi
+    if [[ -r "/proc/$pid/exe" && -x "$BIN_DIR/soar-server" ]]; then
+        [[ "$(sha256sum < "/proc/$pid/exe")" == "$(sha256sum < "$BIN_DIR/soar-server")" ]] || return 1
+    fi
+    sleep "$SOAR_WATCH"
+    [[ "$(soar_main_pid)" == "$pid" ]] && systemctl is-active --quiet unbar-soar
+}
+
+# Restart unbar-soar and say whether it came up (a restart systemd reports as
+# failed is judged the same way, so it still leads to a rollback).
+soar_restart_checked() {
+    info "Restarting soar; watching it for ${SOAR_WATCH} s"
+    systemctl restart unbar-soar 2>/dev/null || true
+    soar_started
+}
+
+# rollback: put back the soar-server binary the last update replaced
+cmd_rollback() {
+    need_root
+    load_settings
+    [[ -x "$BIN_DIR/soar-server.prev" ]] || die "No $BIN_DIR/soar-server.prev to roll back to"
+    local prev_tag
+    prev_tag="$(get_setting SOAR_PREV_TAG)"
+    install -m 755 "$BIN_DIR/soar-server.prev" "$BIN_DIR/soar-server"
+    [[ -n "$prev_tag" ]] && set_setting SOAR_TAG "$prev_tag"
+    soar_restart_checked || die "soar did not stay up after the rollback — check with 'unbar-server logs soar'"
+    info "Rolled back to the previous soar-server${prev_tag:+ ($prev_tag)}; soar is serving"
+    warn "The next 'unbar-server update' installs the pinned version ($SOAR_PIN_TAG) again"
 }
 
 # ---------- Ports: the tunnel only needs 53; the web server (Caddy) is optional ----------
@@ -1001,6 +1141,8 @@ free_port_53() {
     holders="$(port_holders udp 53)"
     if [[ -z "$holders" ]]; then
         info "Port 53 is free"
+        set_setting LISTEN_IP ""
+        set_setting LISTEN_IP_AUTO ""
         return 0
     fi
     # our own soar-server (setup run again) — it is replaced at the end
@@ -1008,6 +1150,25 @@ free_port_53() {
         info "Port 53 is held by the current soar-server; it will be replaced at the end of setup"
         return 0
     fi
+    # Only systemd-resolved's loopback stub: bind soar to this server's own
+    # address instead and leave resolved alone (1.0.9). Falls back to the
+    # stub prompt below when no address is found or something else holds it.
+    if ! grep -qvE '^(systemd-resolve|systemd-resolved|soar-server)?$' <<< "$holders"; then
+        local own
+        own="$(default_route_ip)"
+        if [[ -n "$own" ]] && ip_on_host "$own" \
+            && [[ -z "$(port53_clash_holders "$own" | grep -v '^soar-server$' || true)" ]]; then
+            # No prompt on purpose: this changes less than turning the stub off,
+            # and the Telegram bot's setup driver answers only known prompts
+            info "Port 53 is held only by the systemd-resolved stub on 127.0.0.53; it is left alone"
+            set_setting LISTEN_IP "$own"
+            set_setting LISTEN_IP_AUTO 1
+            info "soar-server will listen on this server's address $own:53 (change with: unbar-server set listen all)"
+            return 0
+        fi
+    fi
+    set_setting LISTEN_IP ""
+    set_setting LISTEN_IP_AUTO ""
     # holders come in on fd 3 so stdin stays free for the ask_yes_no answer
     while read -r holder <&3; do
         [[ -z "$holder" ]] && continue
@@ -1277,7 +1438,7 @@ cmd_setup() {
         systemctl enable --now unbar-caddy 2>/dev/null || systemctl enable unbar-caddy || true
     fi
     sleep 2
-    systemctl restart unbar-soar || warn "Restarting soar failed — check with 'unbar-server logs soar'"
+    soar_restart_checked || warn "soar did not stay up after the restart — check with 'unbar-server logs soar'"
     if [[ "$serve_mode" == "caddy" ]]; then
         systemctl restart unbar-caddy || warn "Restarting caddy failed — check with 'unbar-server logs caddy'"
     fi
@@ -1318,6 +1479,7 @@ cmd_status() {
     fi
     echo "  Name:       $NAME"
     echo "  Soar version: $(installed_soar_tag) (binary: $([ -x $BIN_DIR/soar-server ] && echo present || echo missing))"
+    echo "  Listen:     $(soar_listen_arg)"
     echo "  Public key: $(cat "$PUBKEY_FILE" 2>/dev/null || echo '—')"
     echo "  soar:   $(systemctl is-active unbar-soar 2>/dev/null || true)"
     if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
@@ -1441,7 +1603,7 @@ cmd_regen() {
 cmd_set() {
     need_root
     local key="$1" value="$2"
-    [[ -n "$key" && -n "$value" ]] || die "Usage: unbar-server set <name|zone|sub|email|file|https-port> <value>"
+    [[ -n "$key" && -n "$value" ]] || die "Usage: unbar-server set <name|zone|sub|email|file|https-port|listen> <value>"
     load_settings
     case "$key" in
         name)
@@ -1462,7 +1624,7 @@ cmd_set() {
             # NS host follows the zone exactly as in setup (ns.<parent of the zone>)
             set_setting NS_HOST "$ns_host"
             write_soar_unit
-            systemctl restart unbar-soar
+            soar_restart_checked || warn "soar did not stay up after the restart — check with 'unbar-server logs soar'"
             warn "Zone changed; create these DNS records (the tunnel works once they propagate):"
             warn "  NS  $value  -> $ns_host"
             warn "  A   $ns_host  -> <this server's IP>"
@@ -1520,7 +1682,44 @@ cmd_set() {
             # Remove old files so two sub versions do not stay on the server
             [[ "$old_file" != "$value" ]] && rm -f "$WEB_ROOT/$old_file" "$WEB_ROOT/$old_file.txt"
             ;;
-        *) die "Unknown key: $key (name|zone|sub|email|file|https-port)" ;;
+        listen)
+            # all = every address (":53"); auto = this server's own address; or an IPv4 address on this server
+            local ip="" auto=""
+            case "$value" in
+                all) ;;
+                auto)
+                    ip="$(default_route_ip)"
+                    [[ -n "$ip" ]] || die "No address found for this server; give one: unbar-server set listen <IPv4>"
+                    auto=1
+                    ;;
+                *)
+                    valid_ipv4 "$value" || die "Invalid address: $value (all, auto, or an IPv4 address on this server)"
+                    ip_on_host "$value" || die "$value is not on this server (on clouds with NAT use the private address, or auto)"
+                    ip="$value"
+                    ;;
+            esac
+            if [[ -n "$ip" ]]; then
+                local clash
+                clash="$(port53_clash_holders "$ip" | grep -v '^soar-server$' || true)"
+                [[ -z "$clash" ]] || die "Port 53 on $ip is held by $(tr '\n' ' ' <<< "$clash")"
+            fi
+            set_setting LISTEN_IP "$ip"
+            set_setting LISTEN_IP_AUTO "$auto"
+            LISTEN_IP="$ip"
+            rm -f "$SOAR_UNIT.unbar-prev"
+            [[ -f "$SOAR_UNIT" ]] && cp -p "$SOAR_UNIT" "$SOAR_UNIT.unbar-prev"
+            write_soar_unit
+            if soar_restart_checked; then
+                rm -f "$SOAR_UNIT.unbar-prev"
+                info "soar listens on $(soar_listen_arg)"
+            else
+                [[ -f "$SOAR_UNIT.unbar-prev" ]] && cp -p "$SOAR_UNIT.unbar-prev" "$SOAR_UNIT" && rm -f "$SOAR_UNIT.unbar-prev"
+                systemctl daemon-reload
+                systemctl restart unbar-soar || true
+                die "soar did not stay up on $(soar_listen_arg); the previous listen address was put back"
+            fi
+            ;;
+        *) die "Unknown key: $key (name|zone|sub|email|file|https-port|listen)" ;;
     esac
     regen_sub
     info "Setting changed and the sub file is up to date"
@@ -1545,7 +1744,7 @@ cmd_rotate_key() {
         systemctl reload unbar-caddy 2>/dev/null || systemctl restart unbar-caddy
     fi
     [[ "$old_file" != "$new_file" ]] && rm -f "$WEB_ROOT/$old_file" "$WEB_ROOT/$old_file.txt"
-    systemctl restart unbar-soar
+    soar_restart_checked || warn "soar did not stay up after the restart — check with 'unbar-server logs soar'"
     regen_sub
     info "Key changed and the subscription file was renamed; get the new link from 'unbar-server show'"
 }
@@ -1668,7 +1867,8 @@ auto_self_update() {
 
 reconcile() {
     load_settings
-    local before after restart_soar=0 tag current
+    local before after restart_soar=0 tag current bin_swapped=0 unit_changed=0
+    SOAR_ROLLED_BACK=0
     # 1) soar-server — pinned version (item 7), never "latest".
     tag="$SOAR_PIN_TAG"
     current="$(installed_soar_tag)"
@@ -1679,6 +1879,8 @@ reconcile() {
         # new build can be undone by hand (cp it back and restart unbar-soar).
         if [[ -x "$BIN_DIR/soar-server" ]]; then
             cp -f "$BIN_DIR/soar-server" "$BIN_DIR/soar-server.prev" && info "Previous soar-server kept at $BIN_DIR/soar-server.prev for rollback"
+            set_setting SOAR_PREV_TAG "$current"
+            bin_swapped=1
         fi
         install_soar "$tag"
         restart_soar=1
@@ -1702,10 +1904,13 @@ reconcile() {
     # 3) systemd units (restart only if the unit changed)
     ensure_users
     # (a missing file counts as "changed"; `|| true` keeps set -e/pipefail from aborting)
+    reconcile_listen_ip
+    rm -f "$SOAR_UNIT.unbar-prev"
+    [[ -f "$SOAR_UNIT" ]] && cp -p "$SOAR_UNIT" "$SOAR_UNIT.unbar-prev"
     before="$({ cat "$SOAR_UNIT" 2>/dev/null || true; } | md5sum)"
     write_soar_unit
     after="$(md5sum < "$SOAR_UNIT")"
-    [[ "$before" == "$after" ]] || restart_soar=1
+    if [[ "$before" != "$after" ]]; then restart_soar=1; unit_changed=1; fi
     if [[ "$SERVE_MODE" == "caddy" ]]; then
         before="$({ cat "$CADDY_UNIT" "$CADDYFILE" 2>/dev/null || true; } | md5sum)"
         write_caddyfile
@@ -1716,13 +1921,34 @@ reconcile() {
         fi
     fi
     if [[ $restart_soar -eq 1 ]]; then
-        systemctl restart unbar-soar || warn "Restarting soar failed — check with 'unbar-server logs soar'"
-        info "soar restarted"
+        if soar_restart_checked; then
+            info "soar restarted and serving"
+        else
+            # 3b) automatic rollback (1.0.9): put back whatever this run changed
+            warn "soar did not stay up after the update; rolling back"
+            if [[ $unit_changed -eq 1 && -f "$SOAR_UNIT.unbar-prev" ]]; then
+                cp -p "$SOAR_UNIT.unbar-prev" "$SOAR_UNIT"
+                systemctl daemon-reload
+                info "Previous unbar-soar unit restored"
+            fi
+            if [[ $bin_swapped -eq 1 && -x "$BIN_DIR/soar-server.prev" ]]; then
+                install -m 755 "$BIN_DIR/soar-server.prev" "$BIN_DIR/soar-server"
+                set_setting SOAR_TAG "$current"
+                info "Previous soar-server ($current) restored"
+            fi
+            SOAR_ROLLED_BACK=1
+            if [[ $unit_changed -eq 1 || $bin_swapped -eq 1 ]] && soar_restart_checked; then
+                warn "Rolled back; soar is serving on the previous setup"
+            else
+                warn "soar is still not serving — check with 'unbar-server logs soar'"
+            fi
+        fi
     fi
+    rm -f "$SOAR_UNIT.unbar-prev"
     # 4) sub file
     regen_sub
     set_setting SCRIPT_VERSION "$VERSION"
-    info "Server is up to date (unbar-server v$VERSION, soar-server $tag)"
+    info "Server is up to date (unbar-server v$VERSION, soar-server $(installed_soar_tag))"
 }
 
 cmd_update() {
@@ -1738,6 +1964,7 @@ cmd_update() {
         exec "$BIN_DIR/$SCRIPT_NAME" update --no-self-update
     fi
     reconcile
+    [[ "${SOAR_ROLLED_BACK:-0}" -eq 0 ]] || die "soar did not stay up on the new version and was rolled back — check with 'unbar-server logs soar'"
     # Non-zero exit if a service is down after the update (menu 7 and the bot read this)
     systemctl is-active --quiet unbar-soar || die "soar is not active after the update — check with 'unbar-server logs soar'"
     if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
@@ -1767,7 +1994,7 @@ cmd_logs() {  # cmd_logs [soar|caddy] [N]  |  cmd_logs [N]
 cmd_restart() {
     need_root
     load_settings
-    systemctl restart unbar-soar
+    soar_restart_checked || die "soar did not stay up after the restart — check with 'unbar-server logs soar'"
     if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
         systemctl restart unbar-caddy
     fi
@@ -1838,6 +2065,7 @@ cmd_menu_settings() {
         echo "  4) Let's Encrypt email (email)"
         echo "  5) Subscription file name (file)"
         echo "  6) HTTPS port (https-port)"
+        echo "  7) Listen address (listen: all, auto, or an IPv4)"
         echo "  0) Back"
         echo
         printf 'Choice: ' >&2
@@ -1854,6 +2082,7 @@ cmd_menu_settings() {
             4) key="email"; cur="${EMAIL:-}" ;;
             5) key="file"; cur="$SUB_FILE" ;;
             6) key="https-port"; cur="${HTTPS_PORT:-443}" ;;
+            7) key="listen"; cur="${LISTEN_IP:-all}" ;;
             0) return 0 ;;
             *) warn "Invalid choice: $choice"; continue ;;
         esac
@@ -1933,12 +2162,13 @@ usage() {
     echo "  sudo unbar-server status           service and settings status"
     echo "  sudo unbar-server show             Print the sub link, the unbar:// link, and the subscription JSON"
     echo "  sudo unbar-server regen            Rebuild the sub file"
-    echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port)"
+    echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port|listen)"
     echo "  sudo unbar-server rotate-key       Generate a new key"
     echo "  sudo unbar-server update           Update everything (script, soar-server, tuning, services)"
     echo "  sudo unbar-server logs [N]         Last N lines (default 20) of both services"
     echo "  sudo unbar-server logs [soar|caddy] [N]"
     echo "  sudo unbar-server restart"
+    echo "  sudo unbar-server rollback         Put back the soar-server the last update replaced"
     echo "  sudo unbar-server uninstall [--yes]"
     echo
     echo "  Non-interactive (never prompt; non-zero exit on failure):"
@@ -1981,6 +2211,7 @@ main() {
         update)     if [[ $no_su -eq 1 ]]; then cmd_update --no-self-update; else cmd_update; fi ;;
         logs)       shift; cmd_logs "${1:-}" "${2:-}" ;;
         restart)    cmd_restart ;;
+        rollback)   cmd_rollback ;;
         uninstall)  shift; cmd_uninstall "${1:-}" ;;
         menu)       cmd_menu ;;
         version|--version) echo "$SCRIPT_NAME $VERSION (api $SCRIPT_API)" ;;

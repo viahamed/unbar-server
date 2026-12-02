@@ -77,8 +77,10 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
 
 1. خودش را در `/usr/local/bin/unbar-server` نصب می‌کند و میان‌بر `unbar`
    را می‌سازد
-2. بررسی root و systemd و آزاد بودن پورت 53؛ اگر stub مربوط به
-   systemd-resolved آن را گرفته باشد، با تأیید تو خاموشش می‌کند
+2. بررسی root و systemd و آزاد بودن پورت 53؛ اگر فقط stub مربوط به
+   systemd-resolved (روی 127.0.0.53) آن را گرفته باشد، soar-server فقط روی
+   آدرس خود سرور (آدرس مسیر پیش‌فرض، روی ابرهای NAT همان IP خصوصی) گوش
+   می‌دهد و به stub دست نمی‌زند. اگر این آدرس پیدا نشود، با تأیید تو stub را خاموش می‌کند
    (فایل `/etc/systemd/resolved.conf.d/unbar-dns.conf` با DNSهای عمومی 8.8.8.8 و 1.1.1.1، و
    `/etc/resolv.conf` یک بار پشتیبان‌گیری می‌شود و به `/run/systemd/resolve/resolv.conf` اشاره می‌کند
    تا DNS خود سرور کار کند؛ `uninstall` همه را برمی‌گرداند).
@@ -241,7 +243,8 @@ sudo unbar
 
 - `set` این کلیدها را می‌گیرد: `name` (نام نمایشی)، `zone` (زون)،
   `sub` (ساب‌دامنه)، `email` (ایمیل Let's Encrypt)، `file` (نام فایل
-  سابسکریپشن)، `https-port` (پورت HTTPS، فقط حالت Caddy). مثال:
+  سابسکریپشن)، `https-port` (پورت HTTPS، فقط حالت Caddy)، `listen`
+  (آدرس گوش دادن روی 53: `all` همهٔ آدرس‌ها، `auto` آدرس خود سرور، یا یک IPv4). مثال:
   `sudo unbar-server set name "My Server"`.
 - هر تغییری در پایان فایل sub را از نو می‌سازد؛ اپ با یک رفرش
   سابسکریپشن نسخهٔ جدید را می‌گیرد.
@@ -265,8 +268,9 @@ sudo unbar
   ببین: `sudo unbar-server logs caddy`.
 - **«File ... did not open from the internet»** — اگر روی خود سرور
   سالم سرو می‌شود، DNS هنوز منتشر نشده؛ از گوشی یا مرورگر چک کن.
-- **پورت 53 اشغال است** — اگر دست systemd-resolved باشد ستاپ با تأیید
-  تو stub را خاموش می‌کند؛ اگر دست DNS دیگری باشد، ستاپ می‌ایستد و
+- **پورت 53 اشغال است** — اگر دست stub مربوط به systemd-resolved باشد ستاپ
+  soar را روی آدرس خود سرور می‌گذارد (یا اگر آدرسی پیدا نشود، با تأیید تو
+  stub را خاموش می‌کند)؛ اگر دست DNS دیگری باشد، ستاپ می‌ایستد و
   اسمش را می‌گوید.
 - **«Link not built yet; run 'unbar-server regen'»** — با
   `sudo unbar-server regen` فایل را بساز.
@@ -415,6 +419,14 @@ sudo unbar-server regen
    (فقط وقتی نصب نیست)، تیونینگ سیستم، سرویس‌های systemd و فایل sub.
    فقط سرویسی که واقعاً عوض شده ری‌استارت می‌شود. باینری قبلی soar-server
    در `/usr/local/bin/soar-server.prev` نگه داشته می‌شود.
+3. بعد از ری‌استارت soar چک می‌شود: همان پروسه باید در لاگ `msg=serving` بنویسد،
+   باینری نصب‌شده را اجرا کند و ۱۵ ثانیه بعد هنوز بالا باشد. اگر نه، باینری و
+   سرویس قبلی خودکار برمی‌گردند و `update` با کد غیرصفر تمام می‌شود. برگشت دستی:
+   `sudo unbar-server rollback`.
+
+سرویس soar با کاربر جدا اجرا می‌شود و تنها مجوزش باز کردن پورت 53 است
+(`CapabilityBoundingSet`)، فایل‌سیستم فقط‌خواندنی است (`ProtectSystem=strict`،
+`ProtectHome`) و روی systemd 248 به بعد کلید با `LoadCredential` داده می‌شود.
 
 تنظیمات و کلید سرور دست نمی‌خورند و لینک‌ها عوض نمی‌شوند.
 
@@ -452,11 +464,13 @@ sudo unbar-server set sub sub2.example.com     # تغییر ساب‌دامنه 
 sudo unbar-server set email admin@example.com  # تغییر ایمیل Let's Encrypt
 sudo unbar-server set file subscription        # تغییر نام فایل سابسکریپشن
 sudo unbar-server set https-port 8443         # تغییر پورت HTTPS سرو فایل sub (فقط حالت Caddy)
+sudo unbar-server set listen auto              # گوش دادن soar فقط روی آدرس خود سرور (all = همهٔ آدرس‌ها)
 sudo unbar-server rotate-key                   # کلید جدید + نام فایل تازه (کانفیگ‌های قبلی باطل می‌شوند!)
 sudo unbar-server update                       # به‌روزرسانی کامل: اسکریپت، soar-server، تیونینگ و سرویس‌ها
 sudo unbar-server logs [N]                     # N خط آخر لاگ هر دو سرویس (پیش‌فرض 20)
 sudo unbar-server logs [soar|caddy] [N]        # لاگ یک سرویس (پیش‌فرض 100 خط)
 sudo unbar-server restart
+sudo unbar-server rollback                     # برگرداندن soar-server قبلی (با چک سلامت)
 sudo unbar-server uninstall                    # حذف کامل (پشتیبان در /root ذخیره می‌شود)
 sudo unbar-server help                         # راهنما
 ```
@@ -573,8 +587,11 @@ What the script does itself:
 
 1. Installs itself at `/usr/local/bin/unbar-server` and creates the `unbar`
    shortcut
-2. Checks root and systemd and that port 53 is free; if the systemd-resolved
-   stub holds it, it disables it with your confirmation (it writes
+2. Checks root and systemd and that port 53 is free; if only the
+   systemd-resolved stub (on 127.0.0.53) holds it, soar-server listens only on
+   this server's own address (the default route's address; the private IP on
+   NAT clouds) and the stub is left alone. If no such address is found, it
+   disables the stub with your confirmation (it writes
    `/etc/systemd/resolved.conf.d/unbar-dns.conf` with public DNS 8.8.8.8 and 1.1.1.1, backs up
    `/etc/resolv.conf` once and points it to `/run/systemd/resolve/resolv.conf` so the server itself
    keeps resolving; `uninstall` restores all of it). Any other DNS
@@ -737,7 +754,8 @@ A few notes:
 
 - `set` takes these keys: `name` (display name), `zone` (zone), `sub`
   (subdomain), `email` (Let's Encrypt email), `file` (subscription file
-  name), `https-port` (HTTPS port, Caddy mode only). Example:
+  name), `https-port` (HTTPS port, Caddy mode only), `listen` (address
+  soar listens on for 53: `all`, `auto` for this server's own address, or an IPv4). Example:
   `sudo unbar-server set name "My Server"`.
 - Every change rebuilds the sub file at the end; the app picks up the new
   version with a subscription refresh.
@@ -763,8 +781,9 @@ A few notes:
 - **"File ... did not open from the internet"** — if it is served fine on
   the server itself, public DNS has not propagated yet; check from a phone
   or browser.
-- **Port 53 is occupied** — if it is systemd-resolved, setup disables the
-  stub with your confirmation; if it is another DNS service, setup stops
+- **Port 53 is occupied** — if it is the systemd-resolved stub, setup puts
+  soar on this server's own address (or, if none is found, disables the
+  stub with your confirmation); if it is another DNS service, setup stops
   and tells you its name.
 - **"Link not built yet; run 'unbar-server regen'"** — rebuild the file
   with `sudo unbar-server regen`.
@@ -914,6 +933,14 @@ applies every new change to the server:
    (only installed when missing), system tuning, the systemd services and
    the sub file. Only a service that actually changed is restarted. The
    previous soar-server binary is kept at `/usr/local/bin/soar-server.prev`.
+3. After a restart soar is checked: the same process must log `msg=serving`,
+   run the installed binary and still be up 15 s later. If not, the previous
+   binary and unit are put back by themselves and `update` exits non-zero.
+   Manual rollback: `sudo unbar-server rollback`.
+
+The soar service runs as its own user whose only capability is binding port 53
+(`CapabilityBoundingSet`), with a read-only file system (`ProtectSystem=strict`,
+`ProtectHome`); on systemd 248+ the key is passed with `LoadCredential`.
 
 Settings and the server key are not touched, and the links stay the same.
 
@@ -951,11 +978,13 @@ sudo unbar-server set sub sub2.example.com     # change the subdomain (a new A r
 sudo unbar-server set email admin@example.com  # change the Let's Encrypt email
 sudo unbar-server set file subscription        # change the subscription file name
 sudo unbar-server set https-port 8443         # change the HTTPS port serving the sub file (Caddy mode only)
+sudo unbar-server set listen auto              # soar listens only on this server's own address (all = every address)
 sudo unbar-server rotate-key                   # new key + fresh file name (previous configs are invalidated!)
 sudo unbar-server update                       # full update: script, soar-server, tuning and services
 sudo unbar-server logs [N]                     # last N log lines of both services (default 20)
 sudo unbar-server logs [soar|caddy] [N]        # one service's logs (default 100 lines)
 sudo unbar-server restart
+sudo unbar-server rollback                     # put back the previous soar-server (health-checked)
 sudo unbar-server uninstall                    # complete removal (backup saved in /root)
 sudo unbar-server help                         # help
 ```

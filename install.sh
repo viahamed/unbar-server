@@ -18,7 +18,7 @@
 set -euo pipefail
 
 REPO="viahamed/unbar-server"
-PINNED_REF="v1.0.8"
+PINNED_REF="v1.0.9"
 RAW_BASE="https://raw.githubusercontent.com/$REPO"
 LATEST_URL="$RAW_BASE/latest/LATEST"
 ONE_LINER="curl -fsSL $RAW_BASE/latest/install.sh | sudo bash"
