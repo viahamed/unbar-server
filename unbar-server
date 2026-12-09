@@ -71,7 +71,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="9"
+VERSION="10"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -82,7 +82,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.9"
+SELF_PIN="v1.0.10"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -697,6 +697,7 @@ soar_hardening_lines() {
 # reads it and hands the service a private copy; older systemd reads the file directly.
 soar_uses_credential() { [[ "$(systemd_version)" -ge 248 ]]; }
 
+# -allow-ports any (1.0.10)
 write_soar_unit() {
     load_settings
     local svc_user caps key_arg cred_line="" listen hard
@@ -720,7 +721,7 @@ Type=simple
 User=$svc_user
 Group=$svc_user
 $cred_line
-ExecStart=$BIN_DIR/soar-server -zone $ZONE -key-file $key_arg -listen $listen
+ExecStart=$BIN_DIR/soar-server -zone $ZONE -key-file $key_arg -listen $listen -allow-ports any
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=1048576

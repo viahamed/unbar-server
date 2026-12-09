@@ -116,8 +116,7 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
   باید باز باشد (بخش [پورت 80 بسته یا اشغال](#port80-fa)).
   اسکریپت اگر ufw یا firewalld فعال باشد خودش بازشان می‌کند؛ وگرنه
   هشدار می‌دهد و خودت باید بازشان کنی.
-- نیازی به تنظیم پورت‌های مجاز مقصد نیست — سرور Soar به‌صورت پیش‌فرض
-  فقط به آدرس‌های عمومی و پورت‌های 80 و 443 وصل می‌شود.
+- از نسخهٔ 1.0.10 سرور Soar با `-allow-ports any` اجرا می‌شود.
 
 ### ۲) ساخت رکوردهای DNS
 
@@ -627,8 +626,7 @@ examples use `example.com`; replace them with your own domain.
   443 must be open (see [Port 80 closed or occupied](#port80)).
   The script opens them in ufw or firewalld if active; otherwise it warns
   and you open them yourself.
-- No allowed-destination-ports setting is needed — the Soar server by
-  default only connects to public addresses and ports 80 and 443.
+- Since 1.0.10 the Soar server runs with `-allow-ports any`.
 
 ### 2) Create the DNS records
 
