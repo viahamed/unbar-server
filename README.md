@@ -117,6 +117,17 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
   اسکریپت اگر ufw یا firewalld فعال باشد خودش بازشان می‌کند؛ وگرنه
   هشدار می‌دهد و خودت باید بازشان کنی.
 - از نسخهٔ 1.0.10 سرور Soar با `-allow-ports any` اجرا می‌شود.
+- از نسخهٔ 1.0.11 سرور جواب‌های آزمایش اندازه را padding می‌کند: وقتی اپ Unbar
+  (1.0.6 به بعد) اندازهٔ بزرگ‌تری برای جواب DNS امتحان می‌کند، سرور جواب را تا همان
+  اندازه پر می‌کند تا اپ در حالت بیکار هم بفهمد شبکه جواب بزرگ را رد می‌کند یا نه.
+  این تغییر کوچک روی سورس رسمی Soar (همان v0.2.6) اعمال و با SHA-256 بررسی می‌شود.
+  خاموش کردن: `sudo unbar-server set padding off`.
+- از نسخهٔ 1.0.11 تنظیمات Soar از اسکریپت قابل تغییرند: `stream-window`،
+  `max-streams`، `send-buffer`، `idle-timeout` و `max-bytes-per-prefix`
+  (خالی یا `default` = پیش‌فرض خود Soar).
+- دسترسی فقط از ایران (`set geo iran`، پیش‌فرض خاموش): پورت 53 فقط برای
+  ریزالورهای داخل ایران باز می‌ماند و لیست آی‌پی‌ها هر روز به‌روز می‌شود.
+  وقتی روشن است، ریزالورهای عمومی خارج از ایران (مثل 8.8.8.8 و 1.1.1.1) کار نمی‌کنند.
 
 ### ۲) ساخت رکوردهای DNS
 
@@ -464,6 +475,14 @@ sudo unbar-server set email admin@example.com  # تغییر ایمیل Let's Enc
 sudo unbar-server set file subscription        # تغییر نام فایل سابسکریپشن
 sudo unbar-server set https-port 8443         # تغییر پورت HTTPS سرو فایل sub (فقط حالت Caddy)
 sudo unbar-server set listen auto              # گوش دادن soar فقط روی آدرس خود سرور (all = همهٔ آدرس‌ها)
+sudo unbar-server set padding off              # خاموش کردن padding جواب‌های آزمایش اندازه (on = روشن، پیش‌فرض)
+sudo unbar-server set stream-window 1048576    # پنجرهٔ دریافت هر استریم (بایت؛ default = 64KB)
+sudo unbar-server set max-streams 256          # حداکثر استریم هر سشن (1 تا 256؛ default = 128)
+sudo unbar-server set send-buffer 1048576      # بافر ارسال (دانلود) هر استریم (بایت؛ default = 256KB)
+sudo unbar-server set idle-timeout 300         # بستن سشن بی‌صدا بعد از این چند ثانیه (default = 120)
+sudo unbar-server set max-bytes-per-prefix 16777216  # سقف بایت در ثانیه به هر رنج /24 ریزالور (default = 8MB)
+sudo unbar-server set geo iran                 # فقط ریزالورهای ایران (off = همه؛ پیش‌فرض off)
+sudo unbar-server resolvers [S] [N]            # پرکارترین ریزالورها (S ثانیه گوش، پیش‌فرض 15؛ N ردیف، پیش‌فرض 10)
 sudo unbar-server rotate-key                   # کلید جدید + نام فایل تازه (کانفیگ‌های قبلی باطل می‌شوند!)
 sudo unbar-server update                       # به‌روزرسانی کامل: اسکریپت، soar-server، تیونینگ و سرویس‌ها
 sudo unbar-server logs [N]                     # N خط آخر لاگ هر دو سرویس (پیش‌فرض 20)
@@ -481,7 +500,7 @@ sudo unbar-server help                         # راهنما
 [بات تلگرام Unbar-Server](https://t.me/UnbarServerBot) هم برای «مدیریت سرور» از همین‌ها استفاده می‌کند.
 
 ```
-sudo unbar-server status --json        # یک JSON: فعال بودن سرویس‌ها، نسخهٔ اسکریپت و soar-server، زون، ساب‌دامنه، پورت HTTPS، حالت سرو، نام فایل sub، نام
+sudo unbar-server status --json        # یک JSON: فعال بودن سرویس‌ها، نسخهٔ اسکریپت و soar-server، زون، ساب‌دامنه، پورت HTTPS، حالت سرو، نام فایل sub، نام، padding
 sudo unbar-server links                # فقط لینک sub و لینک unbar:// (همان قالب show)
 sudo unbar-server regen-sub            # همان regen
 sudo unbar-server set https-port 8443  # بررسی آزاد بودن پورت (53 و 80 ممنوع)، باز کردن فایروال، بازسازی sub
@@ -627,6 +646,18 @@ examples use `example.com`; replace them with your own domain.
   The script opens them in ufw or firewalld if active; otherwise it warns
   and you open them yourself.
 - Since 1.0.10 the Soar server runs with `-allow-ports any`.
+- Since 1.0.11 the server pads answer-size trial answers: when the Unbar app
+  (1.0.6 or later) tries a larger DNS answer size, the server fills the answer
+  up to that size, so the app learns even while idle whether the network
+  carries large answers. This small change is applied to the official Soar
+  source (still v0.2.6) and checked with SHA-256. Turn it off with
+  `sudo unbar-server set padding off`.
+- Since 1.0.11 Soar's tuning is set from the script: `stream-window`,
+  `max-streams`, `send-buffer`, `idle-timeout` and `max-bytes-per-prefix`
+  (empty or `default` = Soar's own default).
+- Iran-only access (`set geo iran`, off by default): port 53 stays open only
+  to resolvers in Iran, with the address list refreshed daily. While it is on,
+  public resolvers outside Iran (such as 8.8.8.8 and 1.1.1.1) do not work.
 
 ### 2) Create the DNS records
 
@@ -977,6 +1008,14 @@ sudo unbar-server set email admin@example.com  # change the Let's Encrypt email
 sudo unbar-server set file subscription        # change the subscription file name
 sudo unbar-server set https-port 8443         # change the HTTPS port serving the sub file (Caddy mode only)
 sudo unbar-server set listen auto              # soar listens only on this server's own address (all = every address)
+sudo unbar-server set padding off              # turn off padding of answer-size trial answers (on = default)
+sudo unbar-server set stream-window 1048576    # per-stream receive window (bytes; default = 64KB)
+sudo unbar-server set max-streams 256          # streams per session (1-256; default = 128)
+sudo unbar-server set send-buffer 1048576      # per-stream send (download) buffer (bytes; default = 256KB)
+sudo unbar-server set idle-timeout 300         # end silent sessions after this many seconds (default = 120)
+sudo unbar-server set max-bytes-per-prefix 16777216  # answer bytes/s to one resolver /24 (default = 8MB)
+sudo unbar-server set geo iran                 # only resolvers in Iran (off = everyone; default off)
+sudo unbar-server resolvers [S] [N]            # busiest resolvers (listen S s, default 15; top N, default 10)
 sudo unbar-server rotate-key                   # new key + fresh file name (previous configs are invalidated!)
 sudo unbar-server update                       # full update: script, soar-server, tuning and services
 sudo unbar-server logs [N]                     # last N log lines of both services (default 20)
@@ -994,7 +1033,7 @@ and the no-argument behaviour are unchanged. The
 [Unbar-Server Telegram bot](https://t.me/UnbarServerBot) uses them for "Manage server".
 
 ```
-sudo unbar-server status --json        # one JSON object: services active?, script and soar-server versions, zone, subdomain, HTTPS port, serve mode, sub file name, name
+sudo unbar-server status --json        # one JSON object: services active?, script and soar-server versions, zone, subdomain, HTTPS port, serve mode, sub file name, name, padding
 sudo unbar-server links                # only the sub link and the unbar:// link (same layout as show)
 sudo unbar-server regen-sub            # same as regen
 sudo unbar-server set https-port 8443  # checks the port is free (53 and 80 refused), opens the firewall, rebuilds the sub

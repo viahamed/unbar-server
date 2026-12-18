@@ -5,7 +5,8 @@
 # What it does:
 #   1. Fetches soar-server at the pinned version (SOAR_PIN_TAG) from the
 #      official getlantern/soar GitHub repo
-#      (builds it from source with Go, since the official release has no ready binary)
+#      (builds it from source with Go, since the official release has no ready binary),
+#      with Unbar's answer padding for answer-size trials (1.0.11; see SOAR_PATCH)
 #   2. Generates the server Ed25519 key and brings its systemd service up on port 53
 #   3. Gets a Let's Encrypt certificate automatically with Caddy for a subdomain
 #      and serves the subscription file at https://<sub-domain>/<file-name>
@@ -35,7 +36,7 @@
 #   sudo unbar-server status           # service and settings status
 #   sudo unbar-server show             # print the sub link and the unbar:// link
 #   sudo unbar-server regen            # rebuild the sub file from settings
-#   sudo unbar-server set name ...     # change one setting (name|zone|sub|email|file|https-port)
+#   sudo unbar-server set name ...     # change one setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)
 #   sudo unbar-server rotate-key       # generate a new key (old configs are invalidated)
 #   sudo unbar-server update           # update everything: this script, soar-server, system tuning, services
 #   sudo unbar-server logs [N]         # last N lines (default 20) of both unbar services
@@ -71,7 +72,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="10"
+VERSION="11"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -82,7 +83,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.10"
+SELF_PIN="v1.0.11"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -451,21 +452,146 @@ install_go() {
 }
 
 # ---------- soar-server ----------
+# Answer padding (1.0.11). soar-server is built from the official
+# getlantern/soar source at SOAR_PIN_TAG (fetched through GOPROXY and checked
+# against sum.golang.org, as before), plus one small Unbar change applied
+# here: when a client's query carries PING with a size class above 0 (an
+# answer-size trial; Unbar 1.0.6+ sends it), the answer is padded with
+# PADDING frames up to that size. The client can then find the largest DNS
+# answer the network carries while idle, instead of only during a real
+# download. Old clients never send it, and the change is wire-compatible.
+# Turn it off with: unbar-server set padding off (adds -no-pad).
+# unbar-pad2 (1.0.11) also exposes the library's StreamWindow and MaxStreams
+# as -stream-window and -max-streams (set stream-window / set max-streams).
+# unbar-pad3 (1.0.11) adds SendBuffer and IdleTimeout as -send-buffer and
+# -idle-timeout (set send-buffer / set idle-timeout).
+# unbar-pad4 (1.0.11) adds MaxBytesPerPrefix as -max-bytes-per-prefix
+# (set max-bytes-per-prefix): answer bytes/s to one resolver /24 or /48.
+# The patched files must match the SHA-256 pinned below, or the build stops
+# (fail closed). SOAR_BUILD is what is recorded as the installed version.
+SOAR_PATCH="unbar-pad4"
+SOAR_BUILD="$SOAR_PIN_TAG+$SOAR_PATCH"
+soar_patched_sha256() {
+    case "$1" in
+        server.go)              echo "a756e328becf200c5d6fe48207df17c520e6c6a212edf58ab329a58e33a6692c" ;;
+        session.go)             echo "53519ba30664b8b9697ace1704e4eb880ba281dc0d1a7a8225bb67c423012c4b" ;;
+        cmd/soar-server/main.go) echo "1a4044a6acd8e7b0cbd73310b687b415d6352e187c1936afb97398e2fd6f2182" ;;
+        *) return 1 ;;
+    esac
+}
+
+# soar_replace FILE OLD NEW — replace the one exact occurrence of OLD in FILE.
+# Dies if OLD is missing or occurs more than once (the upstream source is
+# not what this patch expects).
+soar_replace() {
+    local file="$1" old="$2" new="$3" content rest count
+    IFS= read -r -d '' content < "$file" || true
+    rest="${content//"$old"/}"
+    count=$(( (${#content} - ${#rest}) / ${#old} ))
+    [[ $count -eq 1 ]] || die "Patching soar failed: expected text found $count times in $file"
+    content="${content/"$old"/"$new"}"
+    printf '%s' "$content" > "$file"
+}
+
+# soar_apply_padding DIR — apply the answer-padding change to the soar source in DIR
+soar_apply_padding() {
+    local d="$1" f want got
+    # session.go: remember whether the last packet carried PING
+    soar_replace "$d/session.go" \
+$'\trxData      bool // the last received packet carried stream or control frames\n' \
+$'\trxData      bool // the last received packet carried stream or control frames\n\trxPing      bool // the last received packet carried PING (unbar: answer-size pad request)\n'
+    soar_replace "$d/session.go" \
+$'func (s *session) receive(pn uint64, frames []byte, now time.Time) (bool, error) {\n' \
+$'func (s *session) receive(pn uint64, frames []byte, now time.Time) (bool, error) {\n\ts.rxPing = false\n'
+    soar_replace "$d/session.go" \
+$'\t\tparseFrames(frames, func(f *frame) error {\n\t\t\tif f.typ != frAck' \
+$'\t\tparseFrames(frames, func(f *frame) error {\n\t\t\tif f.typ == frPing {\n\t\t\t\ts.rxPing = true\n\t\t\t}\n\t\t\tif f.typ != frAck'
+    soar_replace "$d/session.go" \
+$'\t\tcase f.typ == frPing:\n\t\tcase f.typ == frAck:' \
+$'\t\tcase f.typ == frPing:\n\t\t\ts.rxPing = true\n\t\tcase f.typ == frAck:'
+    # server.go: NoPad option, the pad request on a held query, and the padding itself
+    soar_replace "$d/server.go" \
+$'\tAllowPorts []string\n' \
+$'\tAllowPorts []string\n\t// NoPad (unbar) turns off answer padding for answer-size trials.\n\tNoPad bool\n'
+    soar_replace "$d/server.go" \
+$'\tlimit    int\n' \
+$'\tlimit    int\n\tpad      bool // unbar: client asked (PING) for the answer padded to limit\n'
+    soar_replace "$d/server.go" \
+$'limit: min(512+48*limitClass, q.edns), at: now}' \
+$'limit: min(512+48*limitClass, q.edns), pad: ss.rxPing && limitClass > 0 && !ss.srv.cfg.NoPad, at: now}'
+    soar_replace "$d/server.go" \
+$'\tpn, plain, _, pkt := ss.build(plain, budget-2, now, hq.upPN)\n' \
+$'\tpn, plain, _, pkt := ss.build(plain, budget-2, now, hq.upPN)\n\tif hq.pad {\n\t\t// unbar: answer-size trial. Fill the answer to the requested limit, or an idle\n\t\t// small answer would "prove" a size that never crossed the network.\n\t\tfor len(plain) < budget {\n\t\t\tplain = append(plain, frPadding)\n\t\t}\n\t}\n'
+    # cmd/soar-server/main.go: the -no-pad flag
+    soar_replace "$d/cmd/soar-server/main.go" \
+$'\tverbose := flag.Bool("v", false, "debug logging")\n' \
+$'\tverbose := flag.Bool("v", false, "debug logging")\n\tnoPad := flag.Bool("no-pad", false, "do not pad answers for answer-size trials (unbar)")\n\tstreamWindow := flag.Uint64("stream-window", 0, "per-stream receive window in bytes (0: library default, 64 KiB) (unbar)")\n\tmaxStreams := flag.Int("max-streams", 0, "streams per session (0: library default, 128; at most 256) (unbar)")\n\tsendBuffer := flag.Int("send-buffer", 0, "per-stream send (download) buffer in bytes (0: library default, 256 KiB) (unbar)")\n\tidleTimeout := flag.Duration("idle-timeout", 0, "end sessions silent this long (0: library default, 2m) (unbar)")\n\tmaxPrefix := flag.Int("max-bytes-per-prefix", 0, "answer bytes per second to one source /24 or /48 (0: library default, 8 MiB) (unbar)")\n'
+    soar_replace "$d/cmd/soar-server/main.go" \
+$'log.Info("serving", "listen", pc.LocalAddr())' \
+$'log.Info("serving", "listen", pc.LocalAddr(), "answer_padding", !*noPad, "stream_window", *streamWindow, "max_streams", *maxStreams, "send_buffer", *sendBuffer, "idle_timeout", *idleTimeout, "max_bytes_per_prefix", *maxPrefix)'
+    soar_replace "$d/cmd/soar-server/main.go" \
+$'Dial: dial, Logger: log})' \
+$'Dial: dial, Logger: log, NoPad: *noPad, StreamWindow: *streamWindow, MaxStreams: *maxStreams, SendBuffer: *sendBuffer, IdleTimeout: *idleTimeout, MaxBytesPerPrefix: *maxPrefix})'
+    for f in server.go session.go cmd/soar-server/main.go; do
+        want="$(soar_patched_sha256 "$f")"
+        got="$(sha256sum "$d/$f" | awk '{print $1}')"
+        [[ "$got" == "$want" ]] || die "Patched soar $f does not match its pinned SHA-256 (expected $want, got $got); not building"
+    done
+}
 
 installed_soar_tag() { get_setting SOAR_TAG; }
 
+# install_soar BUILD — build soar-server for BUILD (SOAR_BUILD: "<soar tag>+<patch>")
+# into a temporary directory, then install it over $BIN_DIR/soar-server.
 install_soar() {
-    local tag="$1"
-    info "Building soar-server @$tag from official source..."
+    local build="$1" tag patch modjson moddir work
+    tag="${build%%+*}"
+    patch=""
+    [[ "$build" == *+* ]] && patch="${build#*+}"
+    [[ -z "$patch" || "$patch" == "$SOAR_PATCH" ]] || die "Unknown soar build $build"
+    info "Building soar-server @$tag from official source${patch:+ with Unbar answer padding ($patch)}..."
     export PATH="/usr/local/go/bin:$PATH"
     export GOTOOLCHAIN=local
     export CGO_ENABLED=0
     go_module_env
-    GOBIN="$BIN_DIR" go install "github.com/$SOAR_REPO/cmd/soar-server@$tag" \
-        || die "Building soar-server failed (if the module download failed, see \"Go download\" in the README troubleshooting)"
-    [[ -x "$BIN_DIR/soar-server" ]] || die "soar-server binary was not built"
-    set_setting SOAR_TAG "$tag"
-    info "soar-server installed: $($BIN_DIR/soar-server 2>&1 | head -1 || true)"
+    work="$(mktemp -d)"
+    modjson="$(cd "$work" && go mod download -json "github.com/$SOAR_REPO@$tag")" \
+        || { rm -rf "$work"; die "Downloading soar $tag failed (if the module download failed, see \"Go download\" in the README troubleshooting)"; }
+    moddir="$(sed -n 's/^[[:space:]]*"Dir": "\(.*\)",\{0,1\}$/\1/p' <<< "$modjson" | head -1)"
+    [[ -n "$moddir" && -f "$moddir/go.mod" ]] || { rm -rf "$work"; die "Downloading soar $tag failed: no module directory"; }
+    cp -R "$moddir" "$work/soar"
+    chmod -R u+w "$work/soar"
+    [[ -z "$patch" ]] || soar_apply_padding "$work/soar"
+    ( cd "$work/soar" && go build -trimpath -o "$work/soar-server" ./cmd/soar-server ) \
+        || { rm -rf "$work"; die "Building soar-server failed (if the module download failed, see \"Go download\" in the README troubleshooting)"; }
+    [[ -x "$work/soar-server" ]] || { rm -rf "$work"; die "soar-server binary was not built"; }
+    install -m 755 "$work/soar-server" "$BIN_DIR/soar-server"
+    rm -rf "$work"
+    set_setting SOAR_TAG "$build"
+    info "soar-server installed: $build"
+}
+
+# Does the installed soar-server know -no-pad? (an older or rolled-back binary does not)
+soar_supports_nopad() {
+    soar_supports_flag no-pad
+}
+soar_supports_tuning() {
+    soar_supports_flag stream-window
+}
+soar_supports_flag() {  # soar_supports_flag NAME
+    # Read the whole help text first: with pipefail, grep -q closing the pipe
+    # early can SIGPIPE soar-server and fail the check at random.
+    local help
+    [[ -x "$BIN_DIR/soar-server" ]] || return 1
+    help="$("$BIN_DIR/soar-server" -h 2>&1 || true)"
+    grep -Eq -- "^[[:space:]]*-$1([[:space:]]|\$)" <<< "$help"
+}
+
+# PADDING setting: "on" (default) or "off"
+padding_setting() {
+    local p
+    p="$(get_setting PADDING)"
+    [[ "$p" == "off" ]] && echo off || echo on
 }
 
 
@@ -698,13 +824,44 @@ soar_hardening_lines() {
 soar_uses_credential() { [[ "$(systemd_version)" -ge 248 ]]; }
 
 # -allow-ports any (1.0.10)
+# -no-pad when padding is off (1.0.11), and only if the binary knows the flag
 write_soar_unit() {
     load_settings
-    local svc_user caps key_arg cred_line="" listen hard
+    local svc_user caps key_arg cred_line="" listen hard pad_arg="" sw mx sb it mp
     svc_user="$(run_user "$SOAR_USER")"
     caps="$(ambient_caps_line)"
     hard="$(soar_hardening_lines)"
     listen="$(soar_listen_arg)"
+    if [[ "$(padding_setting)" == "off" ]]; then
+        if soar_supports_nopad; then
+            pad_arg=" -no-pad"
+        else
+            warn "Answer padding is set off, but this soar-server has no padding (nothing to turn off)"
+        fi
+    fi
+    # STREAM_WINDOW / MAX_STREAMS (1.0.11): empty = the library default
+    sw="$(get_setting STREAM_WINDOW)"; mx="$(get_setting MAX_STREAMS)"
+    if [[ -n "$sw$mx" ]]; then
+        if soar_supports_tuning; then
+            [[ -n "$sw" ]] && pad_arg+=" -stream-window $sw"
+            [[ -n "$mx" ]] && pad_arg+=" -max-streams $mx"
+        else
+            warn "stream-window / max-streams are set, but this soar-server does not support them (run 'unbar-server update')"
+        fi
+    fi
+    sb="$(get_setting SEND_BUFFER)"; it="$(get_setting IDLE_TIMEOUT)"; mp="$(get_setting MAX_BYTES_PER_PREFIX)"
+    if [[ -n "$mp" ]]; then
+        soar_supports_flag max-bytes-per-prefix && pad_arg+=" -max-bytes-per-prefix $mp" \
+            || warn "max-bytes-per-prefix is set, but this soar-server does not support it (run 'unbar-server update')"
+    fi
+    if [[ -n "$sb" ]]; then
+        soar_supports_flag send-buffer && pad_arg+=" -send-buffer $sb" \
+            || warn "send-buffer is set, but this soar-server does not support it (run 'unbar-server update')"
+    fi
+    if [[ -n "$it" ]]; then
+        soar_supports_flag idle-timeout && pad_arg+=" -idle-timeout $it" \
+            || warn "idle-timeout is set, but this soar-server does not support it (run 'unbar-server update')"
+    fi
     key_arg="$KEY_FILE"
     if soar_uses_credential; then
         cred_line="LoadCredential=key:$KEY_FILE"
@@ -721,7 +878,7 @@ Type=simple
 User=$svc_user
 Group=$svc_user
 $cred_line
-ExecStart=$BIN_DIR/soar-server -zone $ZONE -key-file $key_arg -listen $listen -allow-ports any
+ExecStart=$BIN_DIR/soar-server -zone $ZONE -key-file $key_arg -listen $listen -allow-ports any$pad_arg
 Restart=on-failure
 RestartSec=5
 LimitNOFILE=1048576
@@ -918,9 +1075,11 @@ cmd_rollback() {
     prev_tag="$(get_setting SOAR_PREV_TAG)"
     install -m 755 "$BIN_DIR/soar-server.prev" "$BIN_DIR/soar-server"
     [[ -n "$prev_tag" ]] && set_setting SOAR_TAG "$prev_tag"
+    # The unit may carry -no-pad, which an older binary does not know
+    write_soar_unit
     soar_restart_checked || die "soar did not stay up after the rollback — check with 'unbar-server logs soar'"
     info "Rolled back to the previous soar-server${prev_tag:+ ($prev_tag)}; soar is serving"
-    warn "The next 'unbar-server update' installs the pinned version ($SOAR_PIN_TAG) again"
+    warn "The next 'unbar-server update' installs the pinned version ($SOAR_BUILD) again"
 }
 
 # ---------- Ports: the tunnel only needs 53; the web server (Caddy) is optional ----------
@@ -1418,7 +1577,7 @@ cmd_setup() {
     install_prereqs
     install_go
     # Pinned Soar version (item 7): never "latest" from the GitHub API.
-    install_soar "$SOAR_PIN_TAG"
+    install_soar "$SOAR_BUILD"
     ensure_users
     [[ -f "$KEY_FILE" ]] || generate_key
     apply_system_tuning
@@ -1481,6 +1640,9 @@ cmd_status() {
     echo "  Name:       $NAME"
     echo "  Soar version: $(installed_soar_tag) (binary: $([ -x $BIN_DIR/soar-server ] && echo present || echo missing))"
     echo "  Listen:     $(soar_listen_arg)"
+    echo "  Stream window: $(get_setting STREAM_WINDOW) | Max streams: $(get_setting MAX_STREAMS) | Send buffer: $(get_setting SEND_BUFFER) | Idle timeout: $(get_setting IDLE_TIMEOUT) | Max bytes/prefix: $(get_setting MAX_BYTES_PER_PREFIX) (empty = default)"
+    echo "  Iran-only DNS: $(geo_setting)$([[ "$(geo_setting)" == iran ]] && ! nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && echo ' (rule NOT active; run: unbar-server geo-refresh)')"
+    echo "  Answer padding: $(padding_setting)$(soar_supports_nopad || echo ' (not in this soar-server; run update)')"
     echo "  Public key: $(cat "$PUBKEY_FILE" 2>/dev/null || echo '—')"
     echo "  soar:   $(systemctl is-active unbar-soar 2>/dev/null || true)"
     if [[ "${SERVE_MODE:-caddy}" == "caddy" ]]; then
@@ -1573,9 +1735,10 @@ cmd_status_json() {
         "$(json_str "$(installed_soar_tag)")" "$bin" "$(json_str "${soar:-unknown}")" "$(json_str "$caddy")"
     local port="${HTTPS_PORT:-443}"
     [[ "$port" =~ ^[0-9]{1,5}$ ]] || port="$(json_str "$port")"
-    printf '"zone":%s,"sub_domain":%s,"https_port":%s,"serve_mode":%s,"sub_file":%s,"name":%s}\n' \
+    printf '"zone":%s,"sub_domain":%s,"https_port":%s,"serve_mode":%s,"sub_file":%s,"name":%s,"padding":%s}\n' \
         "$(json_str "$ZONE")" "$(json_str "$SUB_DOMAIN")" "$port" \
-        "$(json_str "${SERVE_MODE:-caddy}")" "$(json_str "$SUB_FILE")" "$(json_str "$NAME")"
+        "$(json_str "${SERVE_MODE:-caddy}")" "$(json_str "$SUB_FILE")" "$(json_str "$NAME")" \
+        "$(json_str "$(padding_setting)")"
 }
 
 # links: only the sub link and the unbar:// link, in the same layout as `show`
@@ -1604,7 +1767,7 @@ cmd_regen() {
 cmd_set() {
     need_root
     local key="$1" value="$2"
-    [[ -n "$key" && -n "$value" ]] || die "Usage: unbar-server set <name|zone|sub|email|file|https-port|listen> <value>"
+    [[ -n "$key" && -n "$value" ]] || die "Usage: unbar-server set <name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo> <value>"
     load_settings
     case "$key" in
         name)
@@ -1720,7 +1883,82 @@ cmd_set() {
                 die "soar did not stay up on $(soar_listen_arg); the previous listen address was put back"
             fi
             ;;
-        *) die "Unknown key: $key (name|zone|sub|email|file|https-port|listen)" ;;
+        padding)
+            # Answer padding for answer-size trials (1.0.11): on (default) or off
+            case "$value" in
+                on|off) ;;
+                *) die "Invalid value: $value (padding is on or off)" ;;
+            esac
+            [[ "$value" == "on" ]] || soar_supports_nopad \
+                || die "This soar-server has no answer padding to turn off; run 'unbar-server update' first"
+            set_setting PADDING "$value"
+            rm -f "$SOAR_UNIT.unbar-prev"
+            [[ -f "$SOAR_UNIT" ]] && cp -p "$SOAR_UNIT" "$SOAR_UNIT.unbar-prev"
+            write_soar_unit
+            if soar_restart_checked; then
+                rm -f "$SOAR_UNIT.unbar-prev"
+                info "Answer padding is $value"
+            else
+                [[ -f "$SOAR_UNIT.unbar-prev" ]] && cp -p "$SOAR_UNIT.unbar-prev" "$SOAR_UNIT" && rm -f "$SOAR_UNIT.unbar-prev"
+                systemctl daemon-reload
+                systemctl restart unbar-soar || true
+                die "soar did not stay up with padding $value; the previous setting was put back"
+            fi
+            ;;
+        geo)
+            # Iran-only DNS access (1.0.11): iran or off
+            case "$value" in
+                iran|off) ;;
+                *) die "Invalid value: $value (geo is iran or off)" ;;
+            esac
+            if [[ "$value" == "iran" ]]; then
+                geo_ensure_nft || die "nftables (nft) is not installed and could not be installed"
+                geo_fetch
+                [[ -s "$GEO_LIST4" ]] || die "Could not download the Iran address list; nothing changed"
+                set_setting GEO iran
+                geo_apply
+                geo_write_units
+            else
+                set_setting GEO off
+                geo_remove
+                geo_remove_units
+                info "Iran-only DNS access is off; DNS is open to everyone"
+            fi
+            ;;
+        stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)
+            # Per-stream receive window / send buffer in bytes, streams per session,
+            # or idle session timeout in seconds (1.0.11). default = the library
+            # default (64 KiB window, 128 streams, 256 KiB send buffer, 2m idle).
+            local skey lo hi unit=""
+            case "$key" in
+                stream-window) skey=STREAM_WINDOW; lo=16384; hi=16777216 ;;
+                max-streams)   skey=MAX_STREAMS; lo=1; hi=256 ;;
+                send-buffer)   skey=SEND_BUFFER; lo=16384; hi=16777216 ;;
+                max-bytes-per-prefix) skey=MAX_BYTES_PER_PREFIX; lo=1048576; hi=67108864; unit=" bytes/s" ;;
+                idle-timeout)  skey=IDLE_TIMEOUT; lo=30; hi=3600; unit=" seconds"; value="${value%s}" ;;
+            esac
+            if [[ "$value" != "default" ]]; then
+                [[ "$value" =~ ^[0-9]+$ ]] && (( value >= lo && value <= hi )) \
+                    || die "Invalid value: $value ($key is $lo-$hi${unit:-}, or default)"
+                [[ "$key" == "idle-timeout" ]] && value="${value}s"
+            fi
+            soar_supports_flag "$key" || die "This soar-server has no $key option; run 'unbar-server update' first"
+            [[ "$value" == "default" ]] && value=""
+            set_setting "$skey" "$value"
+            rm -f "$SOAR_UNIT.unbar-prev"
+            [[ -f "$SOAR_UNIT" ]] && cp -p "$SOAR_UNIT" "$SOAR_UNIT.unbar-prev"
+            write_soar_unit
+            if soar_restart_checked; then
+                rm -f "$SOAR_UNIT.unbar-prev"
+                info "$key is ${value:-default}"
+            else
+                [[ -f "$SOAR_UNIT.unbar-prev" ]] && cp -p "$SOAR_UNIT.unbar-prev" "$SOAR_UNIT" && rm -f "$SOAR_UNIT.unbar-prev"
+                systemctl daemon-reload
+                systemctl restart unbar-soar || true
+                die "soar did not stay up with $key ${value:-default}; the previous unit was put back"
+            fi
+            ;;
+        *) die "Unknown key: $key (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)" ;;
     esac
     regen_sub
     info "Setting changed and the sub file is up to date"
@@ -1871,7 +2109,9 @@ reconcile() {
     local before after restart_soar=0 tag current bin_swapped=0 unit_changed=0
     SOAR_ROLLED_BACK=0
     # 1) soar-server — pinned version (item 7), never "latest".
-    tag="$SOAR_PIN_TAG"
+    # SOAR_BUILD (1.0.11) also names the Unbar padding change, so a server on
+    # plain v0.2.6 is rebuilt once with it.
+    tag="$SOAR_BUILD"
     current="$(installed_soar_tag)"
     if [[ "$tag" != "$current" || ! -x "$BIN_DIR/soar-server" ]]; then
         info "Updating soar-server: ${current:-none} -> $tag"
@@ -2019,6 +2259,8 @@ cmd_uninstall() {  # cmd_uninstall [--yes]
         info "Settings and key backed up to $backup"
     fi
     systemctl disable --now unbar-soar unbar-caddy 2>/dev/null || true
+    geo_remove
+    geo_remove_units
     rm -f "$SOAR_UNIT" "$CADDY_UNIT"
     rm -f "$BIN_DIR/unbar"
     systemctl daemon-reload
@@ -2058,7 +2300,7 @@ cmd_menu_settings() {
         echo
         echo "  Current settings:"
         echo "    Name: $NAME | Zone: $ZONE | Subdomain: ${SUB_DOMAIN:-—} | Email: ${EMAIL:-—}"
-        echo "    File: $SUB_FILE | Mode: ${SERVE_MODE:-caddy} | HTTPS port: ${HTTPS_PORT:-443}"
+        echo "    File: $SUB_FILE | Mode: ${SERVE_MODE:-caddy} | HTTPS port: ${HTTPS_PORT:-443} | Padding: $(padding_setting) | Iran-only DNS: $(geo_setting)"
         echo
         echo "  1) Display name (name)"
         echo "  2) Tunnel zone (zone)"
@@ -2067,6 +2309,8 @@ cmd_menu_settings() {
         echo "  5) Subscription file name (file)"
         echo "  6) HTTPS port (https-port)"
         echo "  7) Listen address (listen: all, auto, or an IPv4)"
+        echo "  8) Answer padding (padding: on or off)"
+        echo "  9) Iran-only DNS access (geo: iran or off; default off)"
         echo "  0) Back"
         echo
         printf 'Choice: ' >&2
@@ -2084,6 +2328,8 @@ cmd_menu_settings() {
             5) key="file"; cur="$SUB_FILE" ;;
             6) key="https-port"; cur="${HTTPS_PORT:-443}" ;;
             7) key="listen"; cur="${LISTEN_IP:-all}" ;;
+            8) key="padding"; cur="$(padding_setting)" ;;
+            9) key="geo"; cur="$(geo_setting)" ;;
             0) return 0 ;;
             *) warn "Invalid choice: $choice"; continue ;;
         esac
@@ -2112,6 +2358,8 @@ cmd_menu() {
         echo "  8) Logs"
         echo "  9) Restart services"
         echo "  10) Uninstall"
+        echo "  11) Top resolvers"
+        echo "  12) Iran-only DNS access (now: $(geo_setting))"
         echo "  0) Quit"
         echo
         printf 'Choice: ' >&2
@@ -2141,6 +2389,19 @@ cmd_menu() {
                 esac
                 ;;
             9) menu_run cmd_restart ;;
+            11) menu_run cmd_resolvers ;;
+            12)
+                load_settings
+                if [[ "$(geo_setting)" == "iran" ]]; then
+                    ask "Iran-only DNS is ON. Turn it off? (yes/no)" "no"
+                    [[ "$REPLY" == "yes" ]] && menu_run cmd_set geo off
+                else
+                    echo "  Only DNS resolvers in Iran will reach soar. Public resolvers"
+                    echo "  outside Iran (8.8.8.8, 1.1.1.1, ...) will NOT work while it is on."
+                    ask "Turn Iran-only DNS on? (yes/no)" "no"
+                    [[ "$REPLY" == "yes" ]] && menu_run cmd_set geo iran
+                fi
+                ;;
             10)
                 if ( cmd_uninstall ); then
                     echo
@@ -2163,7 +2424,9 @@ usage() {
     echo "  sudo unbar-server status           service and settings status"
     echo "  sudo unbar-server show             Print the sub link, the unbar:// link, and the subscription JSON"
     echo "  sudo unbar-server regen            Rebuild the sub file"
-    echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port|listen)"
+    echo "  sudo unbar-server resolvers [S] [N]   Busiest DNS resolvers sending queries (listen S s, default 15; top N, default 10)"
+    echo "  sudo unbar-server geo-refresh         Refresh the Iran address list and re-apply the Iran-only rule (when geo is iran)"
+    echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)"
     echo "  sudo unbar-server rotate-key       Generate a new key"
     echo "  sudo unbar-server update           Update everything (script, soar-server, tuning, services)"
     echo "  sudo unbar-server logs [N]         Last N lines (default 20) of both services"
@@ -2180,6 +2443,203 @@ usage() {
     echo
     echo "  Every run first updates the script to the latest release (verified with SHA-256)."
     echo "  Opt out: --no-self-update, or UNBAR_NO_SELF_UPDATE=1 in the environment."
+}
+
+# ---------- Iran-only access (1.0.11) ----------
+# `set geo iran` lets DNS queries (udp/tcp 53) in only from Iranian addresses.
+# Users reach the server through resolvers, so this admits the resolvers in
+# Iran; Unbar's in-app resolvers for Iran are Iranian. The address lists come
+# from ipdeny.com, are refreshed daily by unbar-geo.timer (also re-applied at
+# boot, since nftables rules do not survive a reboot), and a failed download
+# keeps the last good list. Other ports (the sub file, the certificate) are
+# untouched. `set geo off` removes the rule.
+GEO_URL4="https://www.ipdeny.com/ipblocks/data/aggregated/ir-aggregated.zone"
+GEO_URL6="https://www.ipdeny.com/ipv6/ipaddresses/aggregated/ir-aggregated.zone"
+GEO_LIST4="$ETC_DIR/geo-ir4.zone"
+GEO_LIST6="$ETC_DIR/geo-ir6.zone"
+GEO_TABLE="unbar_geo"
+GEO_UNIT="/etc/systemd/system/unbar-geo.service"
+GEO_TIMER="/etc/systemd/system/unbar-geo.timer"
+
+geo_setting() { [[ "$(get_setting GEO)" == "iran" ]] && echo iran || echo off; }
+
+# geo_fetch_one URL DEST PATTERN MIN — download a zone list, keep it only if it looks right
+geo_fetch_one() {
+    local url="$1" dest="$2" pat="$3" min="$4" tmp n
+    tmp="$(mktemp)"
+    if curl -fsSL --max-time 30 "$url" -o "$tmp" 2>/dev/null; then
+        n="$(grep -Ec "$pat" "$tmp" || true)"
+        if [[ "$n" -ge "$min" ]] && ! grep -Evq "$pat|^[[:space:]]*$" "$tmp"; then
+            mkdir -p "$ETC_DIR"
+            grep -E "$pat" "$tmp" > "$dest.new" && mv -f "$dest.new" "$dest"
+            rm -f "$tmp"
+            return 0
+        fi
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+geo_fetch() {
+    geo_fetch_one "$GEO_URL4" "$GEO_LIST4" '^[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}$' 100 \
+        || warn "Could not refresh the Iran IPv4 list${GEO_LIST4:+; keeping the last one if any}"
+    geo_fetch_one "$GEO_URL6" "$GEO_LIST6" '^[0-9a-fA-F:]+/[0-9]{1,3}$' 5 \
+        || warn "Could not refresh the Iran IPv6 list; keeping the last one if any"
+}
+
+geo_remove() {
+    command -v nft >/dev/null 2>&1 && nft delete table inet "$GEO_TABLE" 2>/dev/null || true
+}
+
+geo_ensure_nft() {
+    command -v nft >/dev/null 2>&1 && return 0
+    info "Installing nftables..."
+    if command -v apt-get >/dev/null 2>&1; then
+        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables >/dev/null 2>&1 \
+            || { apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nftables >/dev/null 2>&1; } || true
+    elif command -v dnf >/dev/null 2>&1; then dnf install -y -q nftables >/dev/null 2>&1 || true
+    elif command -v yum >/dev/null 2>&1; then yum install -y -q nftables >/dev/null 2>&1 || true
+    elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed nftables >/dev/null 2>&1 || true
+    elif command -v zypper >/dev/null 2>&1; then zypper -n -q install nftables >/dev/null 2>&1 || true
+    fi
+    command -v nft >/dev/null 2>&1
+}
+
+# geo_apply — put the nftables rule in line with the GEO setting
+geo_apply() {
+    if [[ "$(geo_setting)" != "iran" ]]; then
+        geo_remove
+        return 0
+    fi
+    geo_ensure_nft || die "nftables (nft) is not installed and could not be installed"
+    [[ -s "$GEO_LIST4" ]] || die "No Iran IPv4 list yet (download failed); DNS is left open to everyone"
+    local f
+    f="$(mktemp)"
+    {
+        echo "table inet $GEO_TABLE {}"
+        echo "delete table inet $GEO_TABLE"
+        echo "table inet $GEO_TABLE {"
+        echo "  set ir4 { type ipv4_addr; flags interval; auto-merge; elements = {"
+        paste -sd, "$GEO_LIST4"
+        echo "  } }"
+        if [[ -s "$GEO_LIST6" ]]; then
+            echo "  set ir6 { type ipv6_addr; flags interval; auto-merge; elements = {"
+            paste -sd, "$GEO_LIST6"
+            echo "  } }"
+        fi
+        echo "  chain input {"
+        echo "    type filter hook input priority -5; policy accept;"
+        echo "    iif lo accept"
+        echo "    ip saddr != @ir4 meta l4proto { udp, tcp } th dport 53 counter drop"
+        if [[ -s "$GEO_LIST6" ]]; then
+            echo "    ip6 saddr != @ir6 meta l4proto { udp, tcp } th dport 53 counter drop"
+        fi
+        echo "  }"
+        echo "}"
+    } > "$f"
+    if ! nft -f "$f"; then
+        rm -f "$f"
+        die "Could not apply the Iran-only rule; DNS is left as it was"
+    fi
+    rm -f "$f"
+    info "Iran-only DNS access is on ($(wc -l < "$GEO_LIST4") IPv4 ranges$([[ -s "$GEO_LIST6" ]] && echo ", $(wc -l < "$GEO_LIST6") IPv6 ranges"))"
+}
+
+geo_write_units() {
+    cat > "$GEO_UNIT" <<UNIT
+[Unit]
+Description=Unbar: refresh and apply the Iran-only DNS rule
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment=UNBAR_NO_SELF_UPDATE=1
+ExecStart=$BIN_DIR/$SCRIPT_NAME geo-refresh
+UNIT
+    cat > "$GEO_TIMER" <<UNIT
+[Unit]
+Description=Unbar: daily refresh of the Iran-only DNS rule (and at boot)
+
+[Timer]
+OnBootSec=20s
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+    systemctl daemon-reload
+    systemctl enable --now unbar-geo.timer >/dev/null 2>&1 || true
+}
+
+geo_remove_units() {
+    systemctl disable --now unbar-geo.timer 2>/dev/null || true
+    rm -f "$GEO_UNIT" "$GEO_TIMER"
+    systemctl daemon-reload
+}
+
+cmd_geo_refresh() {
+    need_root
+    load_settings
+    if [[ "$(geo_setting)" == "iran" ]]; then
+        geo_fetch
+        geo_apply
+    else
+        geo_remove
+    fi
+}
+
+# ---------- Top resolvers (1.0.11) ----------
+# Users reach this server through DNS resolvers (their ISP's, Google, Cloudflare...),
+# so the source of each query is a resolver, never the user's own IP. This listens
+# to incoming DNS queries for a few seconds and lists the busiest resolvers.
+cmd_resolvers() {  # cmd_resolvers [SECONDS] [N]
+    need_root
+    local secs="${1:-15}" n="${2:-10}" cap
+    [[ "$secs" =~ ^[0-9]+$ ]] && (( secs >= 3 && secs <= 300 )) || die "Invalid duration: $secs (3-300 seconds)"
+    [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 100 )) || die "Invalid count: $n (1-100)"
+    if ! command -v tcpdump >/dev/null 2>&1; then
+        info "Installing tcpdump (needed to count queries)..."
+        if command -v apt-get >/dev/null 2>&1; then
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tcpdump >/dev/null 2>&1 \
+                || { apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq tcpdump >/dev/null 2>&1; } || true
+        elif command -v dnf >/dev/null 2>&1; then dnf install -y -q tcpdump >/dev/null 2>&1 || true
+        elif command -v yum >/dev/null 2>&1; then yum install -y -q tcpdump >/dev/null 2>&1 || true
+        elif command -v pacman >/dev/null 2>&1; then pacman -S --noconfirm --needed tcpdump >/dev/null 2>&1 || true
+        elif command -v zypper >/dev/null 2>&1; then zypper -n -q install tcpdump >/dev/null 2>&1 || true
+        fi
+        command -v tcpdump >/dev/null 2>&1 || die "tcpdump is not installed and could not be installed; install it and try again"
+    fi
+    cap="$(mktemp)"
+    info "Listening to incoming DNS queries for $secs s..."
+    timeout "$secs" tcpdump -nn -l -q -i any -Q in 'udp dst port 53' > "$cap" 2>/dev/null || true
+    local total
+    total="$(awk '{ for (i = 1; i < NF; i++) if ($i == "IP" || $i == "IP6") { t++; break } } END { print t + 0 }' "$cap")"
+    if [[ "$total" -eq 0 ]]; then
+        rm -f "$cap"; warn "No queries seen in $secs s"; return 0
+    fi
+    awk '{ for (i = 1; i < NF; i++) if ($i == "IP" || $i == "IP6") { a = $(i+1); sub(/\.[0-9]+$/, "", a); print a; break } }' "$cap" \
+        | sort | uniq -c | sort -rn > "$cap.top"
+    printf '%d queries from %d resolvers in %d s (%d/s)\n\n' "$total" "$(wc -l < "$cap.top")" "$secs" "$(( total / secs ))"
+    local geo_on=0 cnt ip st set
+    [[ "$(geo_setting)" == "iran" ]] && nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && geo_on=1
+    printf '%-40s %8s %7s %8s%s\n' "Resolver" "Queries" "Share" "Per sec" "$([[ $geo_on -eq 1 ]] && echo "  Iran-only")"
+    while read -r cnt ip; do
+        st=""
+        if [[ $geo_on -eq 1 ]]; then
+            set=ir4; [[ "$ip" == *:* ]] && set=ir6
+            if nft get element inet "$GEO_TABLE" "$set" "{ $ip }" >/dev/null 2>&1; then st="  allowed"; else st="  blocked"; fi
+        fi
+        awk -v c="$cnt" -v ip="$ip" -v t="$total" -v secs="$secs" -v st="$st" \
+            'BEGIN { printf "%-40s %8d %6.1f%% %8.1f%s\n", ip, c, 100 * c / t, c / secs, st }'
+    done < <(head -n "$n" "$cap.top")
+    rm -f "$cap.top"
+    rm -f "$cap"
+    echo
+    echo "  These are resolver addresses (ISP, Google, Cloudflare...), not users' own IPs."
+    echo "  Counts include queries the Iran-only rule drops (they are seen before the firewall)."
 }
 
 main() {
@@ -2212,6 +2672,8 @@ main() {
         update)     if [[ $no_su -eq 1 ]]; then cmd_update --no-self-update; else cmd_update; fi ;;
         logs)       shift; cmd_logs "${1:-}" "${2:-}" ;;
         restart)    cmd_restart ;;
+        resolvers)  shift; cmd_resolvers "${1:-}" "${2:-}" ;;
+        geo-refresh) cmd_geo_refresh ;;
         rollback)   cmd_rollback ;;
         uninstall)  shift; cmd_uninstall "${1:-}" ;;
         menu)       cmd_menu ;;
