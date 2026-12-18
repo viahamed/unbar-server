@@ -1112,12 +1112,13 @@ Rolling back: never move or delete a published tag. Publish a fixed
 
 ## <a name="license"></a>لایسنس / License
 
-این ریپو تحت «Unbar Source-Available License 1.0» است — همان لایسنسی که Unbar دارد.
-کد منبع فقط برای مشاهده است؛ استفاده، کپی، تغییر، انتشار یا فروش آن ممنوع است،
-مگر برای ارسال مشارکت به همین پروژه. نام‌ها و لوگوی «Unbar» و «Break The Barriers»
-علامت تجاری‌اند. متن کامل در فایل [LICENSE](LICENSE).
+unbar-server نرم‌افزار آزاد است و تحت لایسنس GNU General Public License نسخه ۳
+(GPL-3.0) منتشر می‌شود، مثل مخزن اصلی آنبار؛ می‌توانید طبق شرایط این لایسنس از آن
+استفاده کنید، آن را تغییر دهید و منتشر کنید. نام‌ها و لوگوی «آنبار» و «Break The Barriers»
+علامت تجاری‌اند. متن کامل در فایل [LICENSE](LICENSE). Soar لایسنس خودش (Apache-2.0) را دارد.
 
-This repo is under the "Unbar Source-Available License 1.0" — the same license as Unbar.
-The source code is view-only; using, copying, modifying, publishing or selling it is
-not allowed, except to submit a contribution to this project. The "Unbar" and
-"Break The Barriers" names and logos are trademarks. Full text in [LICENSE](LICENSE).
+unbar-server is free software, licensed under the GNU General Public License v3.0
+(GPL-3.0), same as the main Unbar repository. You may use, study, share, and modify it
+under the terms of that license. "Unbar" and "Break The Barriers" names and logos are
+trademarks of Break The Barriers. Full text in [LICENSE](LICENSE). Soar keeps its own
+license (Apache-2.0).
