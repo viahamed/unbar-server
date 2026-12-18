@@ -72,7 +72,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="11"
+VERSION="12"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -83,7 +83,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.11"
+SELF_PIN="v1.0.12"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -1641,7 +1641,7 @@ cmd_status() {
     echo "  Soar version: $(installed_soar_tag) (binary: $([ -x $BIN_DIR/soar-server ] && echo present || echo missing))"
     echo "  Listen:     $(soar_listen_arg)"
     echo "  Stream window: $(get_setting STREAM_WINDOW) | Max streams: $(get_setting MAX_STREAMS) | Send buffer: $(get_setting SEND_BUFFER) | Idle timeout: $(get_setting IDLE_TIMEOUT) | Max bytes/prefix: $(get_setting MAX_BYTES_PER_PREFIX) (empty = default)"
-    echo "  Iran-only DNS: $(geo_setting)$([[ "$(geo_setting)" == iran ]] && ! nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && echo ' (rule NOT active; run: unbar-server geo-refresh)')"
+    echo "  DNS access (geo): $(geo_setting)$([[ "$(geo_setting)" != off ]] && ! nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && echo ' (rule NOT active; run: unbar-server geo-refresh)')"
     echo "  Answer padding: $(padding_setting)$(soar_supports_nopad || echo ' (not in this soar-server; run update)')"
     echo "  Public key: $(cat "$PUBKEY_FILE" 2>/dev/null || echo '—')"
     echo "  soar:   $(systemctl is-active unbar-soar 2>/dev/null || true)"
@@ -1906,23 +1906,29 @@ cmd_set() {
             fi
             ;;
         geo)
-            # Iran-only DNS access (1.0.11): iran or off
+            # Iran-only DNS access (1.0.11): iran or off; iran+public (1.0.12)
+            # also admits the public resolvers Unbar ships in the app
             case "$value" in
-                iran|off) ;;
-                *) die "Invalid value: $value (geo is iran or off)" ;;
+                iran|iran+public|off) ;;
+                public|iran-public|iranpublic) value="iran+public" ;;
+                *) die "Invalid value: $value (geo is iran, iran+public or off)" ;;
             esac
-            if [[ "$value" == "iran" ]]; then
+            if [[ "$value" != "off" ]]; then
                 geo_ensure_nft || die "nftables (nft) is not installed and could not be installed"
                 geo_fetch
                 [[ -s "$GEO_LIST4" ]] || die "Could not download the Iran address list; nothing changed"
-                set_setting GEO iran
+                if [[ "$value" == "iran+public" ]]; then
+                    geo_fetch_public
+                    [[ -s "$GEO_PUB4" ]] || die "Could not download the public resolver address list; nothing changed"
+                fi
+                set_setting GEO "$value"
                 geo_apply
                 geo_write_units
             else
                 set_setting GEO off
                 geo_remove
                 geo_remove_units
-                info "Iran-only DNS access is off; DNS is open to everyone"
+                info "DNS access rule is off; DNS is open to everyone"
             fi
             ;;
         stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)
@@ -2300,7 +2306,7 @@ cmd_menu_settings() {
         echo
         echo "  Current settings:"
         echo "    Name: $NAME | Zone: $ZONE | Subdomain: ${SUB_DOMAIN:-—} | Email: ${EMAIL:-—}"
-        echo "    File: $SUB_FILE | Mode: ${SERVE_MODE:-caddy} | HTTPS port: ${HTTPS_PORT:-443} | Padding: $(padding_setting) | Iran-only DNS: $(geo_setting)"
+        echo "    File: $SUB_FILE | Mode: ${SERVE_MODE:-caddy} | HTTPS port: ${HTTPS_PORT:-443} | Padding: $(padding_setting) | DNS access: $(geo_setting)"
         echo
         echo "  1) Display name (name)"
         echo "  2) Tunnel zone (zone)"
@@ -2310,7 +2316,7 @@ cmd_menu_settings() {
         echo "  6) HTTPS port (https-port)"
         echo "  7) Listen address (listen: all, auto, or an IPv4)"
         echo "  8) Answer padding (padding: on or off)"
-        echo "  9) Iran-only DNS access (geo: iran or off; default off)"
+        echo "  9) DNS access (geo: off, iran or iran+public; default off)"
         echo "  0) Back"
         echo
         printf 'Choice: ' >&2
@@ -2359,7 +2365,7 @@ cmd_menu() {
         echo "  9) Restart services"
         echo "  10) Uninstall"
         echo "  11) Top resolvers"
-        echo "  12) Iran-only DNS access (now: $(geo_setting))"
+        echo "  12) DNS access: off / iran / iran+public (now: $(geo_setting))"
         echo "  0) Quit"
         echo
         printf 'Choice: ' >&2
@@ -2392,15 +2398,20 @@ cmd_menu() {
             11) menu_run cmd_resolvers ;;
             12)
                 load_settings
-                if [[ "$(geo_setting)" == "iran" ]]; then
-                    ask "Iran-only DNS is ON. Turn it off? (yes/no)" "no"
-                    [[ "$REPLY" == "yes" ]] && menu_run cmd_set geo off
-                else
-                    echo "  Only DNS resolvers in Iran will reach soar. Public resolvers"
-                    echo "  outside Iran (8.8.8.8, 1.1.1.1, ...) will NOT work while it is on."
-                    ask "Turn Iran-only DNS on? (yes/no)" "no"
-                    [[ "$REPLY" == "yes" ]] && menu_run cmd_set geo iran
-                fi
+                echo "  Who may send DNS queries to soar (now: $(geo_setting)):"
+                echo "    1) off          everyone (default)"
+                echo "    2) iran         only resolvers in Iran; 8.8.8.8, 1.1.1.1, ... will NOT work"
+                echo "    3) iran+public  resolvers in Iran plus the public resolvers in the Unbar app"
+                echo "                    (Google, Cloudflare, Quad9, AdGuard, DNS.SB, Control D, OpenDNS)."
+                echo "                    Anyone in the world can use those, so this filters far less."
+                ask "Choose 1, 2 or 3 (Enter = keep)" ""
+                case "$REPLY" in
+                    1) menu_run cmd_set geo off ;;
+                    2) menu_run cmd_set geo iran ;;
+                    3) menu_run cmd_set geo iran+public ;;
+                    "") ;;
+                    *) warn "Invalid choice: $REPLY" ;;
+                esac
                 ;;
             10)
                 if ( cmd_uninstall ); then
@@ -2425,7 +2436,7 @@ usage() {
     echo "  sudo unbar-server show             Print the sub link, the unbar:// link, and the subscription JSON"
     echo "  sudo unbar-server regen            Rebuild the sub file"
     echo "  sudo unbar-server resolvers [S] [N]   Busiest DNS resolvers sending queries (listen S s, default 15; top N, default 10)"
-    echo "  sudo unbar-server geo-refresh         Refresh the Iran address list and re-apply the Iran-only rule (when geo is iran)"
+    echo "  sudo unbar-server geo-refresh         Refresh the address lists and re-apply the DNS access rule (geo iran or iran+public)"
     echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)"
     echo "  sudo unbar-server rotate-key       Generate a new key"
     echo "  sudo unbar-server update           Update everything (script, soar-server, tuning, services)"
@@ -2461,7 +2472,55 @@ GEO_TABLE="unbar_geo"
 GEO_UNIT="/etc/systemd/system/unbar-geo.service"
 GEO_TIMER="/etc/systemd/system/unbar-geo.timer"
 
-geo_setting() { [[ "$(get_setting GEO)" == "iran" ]] && echo iran || echo off; }
+geo_setting() {
+    case "$(get_setting GEO)" in
+        iran) echo iran ;;
+        iran+public) echo iran+public ;;
+        *) echo off ;;
+    esac
+}
+
+# Public resolvers (1.0.12, geo iran+public): the providers in the Unbar app's
+# public resolver list (core/public-resolvers.txt). A public resolver reaches
+# this server from its own outgoing addresses, never from 8.8.8.8 or 1.1.1.1,
+# so the allowed ranges are each provider's published egress or its network:
+# Google Public DNS (publicdns.json), Cloudflare (ips-v4/ips-v6), and the
+# prefixes announced by Quad9 (AS19281), AdGuard (AS212772), DNS.SB (AS24013),
+# Control D (AS398962) and OpenDNS (AS36692), from RIPEstat.
+GEO_PUB4="$ETC_DIR/geo-pub4.zone"
+GEO_PUB6="$ETC_DIR/geo-pub6.zone"
+GEO_PUB_GOOGLE="https://www.gstatic.com/ipranges/publicdns.json"
+GEO_PUB_CF4="https://www.cloudflare.com/ips-v4"
+GEO_PUB_CF6="https://www.cloudflare.com/ips-v6"
+GEO_PUB_ASNS="19281 212772 24013 398962 36692"
+
+# geo_fetch_public — rebuild the public resolver lists; a failed source keeps the last good list
+geo_fetch_public() {
+    local tmp ok=1 asn re4 re6
+    re4='[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}'
+    re6='[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{0,4}){1,7}/[0-9]{1,3}'
+    tmp="$(mktemp)"
+    curl -fsSL --max-time 30 "$GEO_PUB_GOOGLE" >> "$tmp" 2>/dev/null && echo >> "$tmp" || ok=0
+    curl -fsSL --max-time 30 "$GEO_PUB_CF4" >> "$tmp" 2>/dev/null && echo >> "$tmp" || ok=0
+    curl -fsSL --max-time 30 "$GEO_PUB_CF6" >> "$tmp" 2>/dev/null && echo >> "$tmp" || ok=0
+    for asn in $GEO_PUB_ASNS; do
+        curl -fsSL --max-time 30 "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS$asn" >> "$tmp" 2>/dev/null \
+            && echo >> "$tmp" || ok=0
+    done
+    if [[ $ok -eq 1 ]]; then
+        mkdir -p "$ETC_DIR"
+        grep -oE "\"?$re4\"?" "$tmp" | tr -d '"' | grep -Ex "$re4" | sort -u > "$GEO_PUB4.new"
+        grep -oE "\"?$re6\"?" "$tmp" | tr -d '"' | grep -Ex "$re6" | grep -v '^::' | sort -u > "$GEO_PUB6.new"
+        if [[ "$(wc -l < "$GEO_PUB4.new")" -ge 50 ]]; then
+            mv -f "$GEO_PUB4.new" "$GEO_PUB4"
+            if [[ "$(wc -l < "$GEO_PUB6.new")" -ge 10 ]]; then mv -f "$GEO_PUB6.new" "$GEO_PUB6"; else rm -f "$GEO_PUB6.new"; fi
+        else
+            rm -f "$GEO_PUB4.new" "$GEO_PUB6.new"; ok=0
+        fi
+    fi
+    rm -f "$tmp"
+    [[ $ok -eq 1 ]] || warn "Could not refresh the public resolver list; keeping the last one if any"
+}
 
 # geo_fetch_one URL DEST PATTERN MIN — download a zone list, keep it only if it looks right
 geo_fetch_one() {
@@ -2507,10 +2566,14 @@ geo_ensure_nft() {
 
 # geo_apply — put the nftables rule in line with the GEO setting
 geo_apply() {
-    if [[ "$(geo_setting)" != "iran" ]]; then
+    local mode pub=0
+    mode="$(geo_setting)"
+    if [[ "$mode" == "off" ]]; then
         geo_remove
         return 0
     fi
+    [[ "$mode" == "iran+public" && -s "$GEO_PUB4" ]] && pub=1
+    [[ "$mode" == "iran+public" && $pub -eq 0 ]] && warn "No public resolver list yet; only Iran is allowed for now"
     geo_ensure_nft || die "nftables (nft) is not installed and could not be installed"
     [[ -s "$GEO_LIST4" ]] || die "No Iran IPv4 list yet (download failed); DNS is left open to everyone"
     local f
@@ -2527,9 +2590,23 @@ geo_apply() {
             paste -sd, "$GEO_LIST6"
             echo "  } }"
         fi
+        if [[ $pub -eq 1 ]]; then
+            echo "  set pub4 { type ipv4_addr; flags interval; auto-merge; elements = {"
+            paste -sd, "$GEO_PUB4"
+            echo "  } }"
+            if [[ -s "$GEO_PUB6" ]]; then
+                echo "  set pub6 { type ipv6_addr; flags interval; auto-merge; elements = {"
+                paste -sd, "$GEO_PUB6"
+                echo "  } }"
+            fi
+        fi
         echo "  chain input {"
         echo "    type filter hook input priority -5; policy accept;"
         echo "    iif lo accept"
+        if [[ $pub -eq 1 ]]; then
+            echo "    ip saddr @pub4 accept"
+            [[ -s "$GEO_PUB6" ]] && echo "    ip6 saddr @pub6 accept"
+        fi
         echo "    ip saddr != @ir4 meta l4proto { udp, tcp } th dport 53 counter drop"
         if [[ -s "$GEO_LIST6" ]]; then
             echo "    ip6 saddr != @ir6 meta l4proto { udp, tcp } th dport 53 counter drop"
@@ -2539,16 +2616,16 @@ geo_apply() {
     } > "$f"
     if ! nft -f "$f"; then
         rm -f "$f"
-        die "Could not apply the Iran-only rule; DNS is left as it was"
+        die "Could not apply the DNS access rule; DNS is left as it was"
     fi
     rm -f "$f"
-    info "Iran-only DNS access is on ($(wc -l < "$GEO_LIST4") IPv4 ranges$([[ -s "$GEO_LIST6" ]] && echo ", $(wc -l < "$GEO_LIST6") IPv6 ranges"))"
+    info "DNS access is $mode: Iran $(wc -l < "$GEO_LIST4") IPv4$([[ -s "$GEO_LIST6" ]] && echo " + $(wc -l < "$GEO_LIST6") IPv6") ranges$([[ $pub -eq 1 ]] && echo "; public resolvers $(wc -l < "$GEO_PUB4") IPv4$([[ -s "$GEO_PUB6" ]] && echo " + $(wc -l < "$GEO_PUB6") IPv6") ranges")"
 }
 
 geo_write_units() {
     cat > "$GEO_UNIT" <<UNIT
 [Unit]
-Description=Unbar: refresh and apply the Iran-only DNS rule
+Description=Unbar: refresh and apply the DNS access rule (geo)
 Wants=network-online.target
 After=network-online.target
 
@@ -2559,7 +2636,7 @@ ExecStart=$BIN_DIR/$SCRIPT_NAME geo-refresh
 UNIT
     cat > "$GEO_TIMER" <<UNIT
 [Unit]
-Description=Unbar: daily refresh of the Iran-only DNS rule (and at boot)
+Description=Unbar: daily refresh of the DNS access rule (and at boot)
 
 [Timer]
 OnBootSec=20s
@@ -2583,8 +2660,9 @@ geo_remove_units() {
 cmd_geo_refresh() {
     need_root
     load_settings
-    if [[ "$(geo_setting)" == "iran" ]]; then
+    if [[ "$(geo_setting)" != "off" ]]; then
         geo_fetch
+        [[ "$(geo_setting)" == "iran+public" ]] && geo_fetch_public
         geo_apply
     else
         geo_remove
@@ -2624,13 +2702,15 @@ cmd_resolvers() {  # cmd_resolvers [SECONDS] [N]
         | sort | uniq -c | sort -rn > "$cap.top"
     printf '%d queries from %d resolvers in %d s (%d/s)\n\n' "$total" "$(wc -l < "$cap.top")" "$secs" "$(( total / secs ))"
     local geo_on=0 cnt ip st set
-    [[ "$(geo_setting)" == "iran" ]] && nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && geo_on=1
-    printf '%-40s %8s %7s %8s%s\n' "Resolver" "Queries" "Share" "Per sec" "$([[ $geo_on -eq 1 ]] && echo "  Iran-only")"
+    [[ "$(geo_setting)" != "off" ]] && nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && geo_on=1
+    printf '%-40s %8s %7s %8s%s\n' "Resolver" "Queries" "Share" "Per sec" "$([[ $geo_on -eq 1 ]] && echo "  Access ($(geo_setting))")"
     while read -r cnt ip; do
         st=""
         if [[ $geo_on -eq 1 ]]; then
-            set=ir4; [[ "$ip" == *:* ]] && set=ir6
-            if nft get element inet "$GEO_TABLE" "$set" "{ $ip }" >/dev/null 2>&1; then st="  allowed"; else st="  blocked"; fi
+            set=4; [[ "$ip" == *:* ]] && set=6
+            if nft get element inet "$GEO_TABLE" "ir$set" "{ $ip }" >/dev/null 2>&1; then st="  allowed (Iran)"
+            elif nft get element inet "$GEO_TABLE" "pub$set" "{ $ip }" >/dev/null 2>&1; then st="  allowed (public)"
+            else st="  blocked"; fi
         fi
         awk -v c="$cnt" -v ip="$ip" -v t="$total" -v secs="$secs" -v st="$st" \
             'BEGIN { printf "%-40s %8d %6.1f%% %8.1f%s\n", ip, c, 100 * c / t, c / secs, st }'
@@ -2639,7 +2719,7 @@ cmd_resolvers() {  # cmd_resolvers [SECONDS] [N]
     rm -f "$cap"
     echo
     echo "  These are resolver addresses (ISP, Google, Cloudflare...), not users' own IPs."
-    echo "  Counts include queries the Iran-only rule drops (they are seen before the firewall)."
+    echo "  Counts include queries the DNS access rule drops (they are seen before the firewall)."
 }
 
 main() {

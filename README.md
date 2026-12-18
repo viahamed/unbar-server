@@ -128,6 +128,11 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
 - دسترسی فقط از ایران (`set geo iran`، پیش‌فرض خاموش): پورت 53 فقط برای
   ریزالورهای داخل ایران باز می‌ماند و لیست آی‌پی‌ها هر روز به‌روز می‌شود.
   وقتی روشن است، ریزالورهای عمومی خارج از ایران (مثل 8.8.8.8 و 1.1.1.1) کار نمی‌کنند.
+- از نسخهٔ 1.0.12 حالت سوم `set geo iran+public`: ریزالورهای ایران به‌اضافهٔ
+  ریزالورهای عمومی داخل اپ Unbar (گوگل، کلادفلر، Quad9، AdGuard، DNS.SB،
+  Control D، OpenDNS). چون این ریزالورها از آی‌پی‌های خروجی خودشان کوئری
+  می‌فرستند، رنج‌های رسمی خروجی هر سرویس مجاز می‌شود (هر روز به‌روز). این
+  ریزالورها برای همهٔ دنیا بازند، پس این حالت فیلتر خیلی کمتری انجام می‌دهد.
 
 ### ۲) ساخت رکوردهای DNS
 
@@ -482,6 +487,7 @@ sudo unbar-server set send-buffer 1048576      # بافر ارسال (دانلو
 sudo unbar-server set idle-timeout 300         # بستن سشن بی‌صدا بعد از این چند ثانیه (default = 120)
 sudo unbar-server set max-bytes-per-prefix 16777216  # سقف بایت در ثانیه به هر رنج /24 ریزالور (default = 8MB)
 sudo unbar-server set geo iran                 # فقط ریزالورهای ایران (off = همه؛ پیش‌فرض off)
+sudo unbar-server set geo iran+public          # ایران + ریزالورهای عمومی اپ (1.0.12)
 sudo unbar-server resolvers [S] [N]            # پرکارترین ریزالورها (S ثانیه گوش، پیش‌فرض 15؛ N ردیف، پیش‌فرض 10)
 sudo unbar-server rotate-key                   # کلید جدید + نام فایل تازه (کانفیگ‌های قبلی باطل می‌شوند!)
 sudo unbar-server update                       # به‌روزرسانی کامل: اسکریپت، soar-server، تیونینگ و سرویس‌ها
@@ -658,6 +664,11 @@ examples use `example.com`; replace them with your own domain.
 - Iran-only access (`set geo iran`, off by default): port 53 stays open only
   to resolvers in Iran, with the address list refreshed daily. While it is on,
   public resolvers outside Iran (such as 8.8.8.8 and 1.1.1.1) do not work.
+- Since 1.0.12 a third mode, `set geo iran+public`: resolvers in Iran plus the
+  public resolvers in the Unbar app (Google, Cloudflare, Quad9, AdGuard, DNS.SB,
+  Control D, OpenDNS). These query from their own egress addresses, so each
+  provider's published egress ranges are allowed (refreshed daily). Anyone in
+  the world can use those resolvers, so this mode filters far less.
 
 ### 2) Create the DNS records
 
@@ -1015,6 +1026,7 @@ sudo unbar-server set send-buffer 1048576      # per-stream send (download) buff
 sudo unbar-server set idle-timeout 300         # end silent sessions after this many seconds (default = 120)
 sudo unbar-server set max-bytes-per-prefix 16777216  # answer bytes/s to one resolver /24 (default = 8MB)
 sudo unbar-server set geo iran                 # only resolvers in Iran (off = everyone; default off)
+sudo unbar-server set geo iran+public          # Iran + the app's public resolvers (1.0.12)
 sudo unbar-server resolvers [S] [N]            # busiest resolvers (listen S s, default 15; top N, default 10)
 sudo unbar-server rotate-key                   # new key + fresh file name (previous configs are invalidated!)
 sudo unbar-server update                       # full update: script, soar-server, tuning and services
