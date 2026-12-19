@@ -467,15 +467,21 @@ install_go() {
 # -idle-timeout (set send-buffer / set idle-timeout).
 # unbar-pad4 (1.0.11) adds MaxBytesPerPrefix as -max-bytes-per-prefix
 # (set max-bytes-per-prefix): answer bytes/s to one resolver /24 or /48.
+# unbar-pad5 (1.0.13) serves DNS over TCP too (-tcp, on by default) and takes
+# several comma-separated -listen addresses (IPv4 and IPv6), all feeding one
+# soar server, so a session is one session whichever socket or transport a
+# resolver uses. Resolvers retry a truncated answer over TCP, and some ask
+# over TCP only. A TCP port another program holds costs only the TCP side.
 # The patched files must match the SHA-256 pinned below, or the build stops
 # (fail closed). SOAR_BUILD is what is recorded as the installed version.
-SOAR_PATCH="unbar-pad4"
+SOAR_PATCH="unbar-pad5"
 SOAR_BUILD="$SOAR_PIN_TAG+$SOAR_PATCH"
 soar_patched_sha256() {
     case "$1" in
         server.go)              echo "a756e328becf200c5d6fe48207df17c520e6c6a212edf58ab329a58e33a6692c" ;;
         session.go)             echo "53519ba30664b8b9697ace1704e4eb880ba281dc0d1a7a8225bb67c423012c4b" ;;
-        cmd/soar-server/main.go) echo "1a4044a6acd8e7b0cbd73310b687b415d6352e187c1936afb97398e2fd6f2182" ;;
+        cmd/soar-server/main.go) echo "1dc08e1b5d44b151d145879ecc09492e4ac45cd2f8cf398a017b7050cc7df77c" ;;
+        cmd/soar-server/mux.go)  echo "c3241e62ef59d1fbb66b3a5f90205770dd113235ce046c9c4d24db2ef31b05b5" ;;
         *) return 1 ;;
     esac
 }
@@ -532,7 +538,326 @@ $'log.Info("serving", "listen", pc.LocalAddr(), "answer_padding", !*noPad, "stre
     soar_replace "$d/cmd/soar-server/main.go" \
 $'Dial: dial, Logger: log})' \
 $'Dial: dial, Logger: log, NoPad: *noPad, StreamWindow: *streamWindow, MaxStreams: *maxStreams, SendBuffer: *sendBuffer, IdleTimeout: *idleTimeout, MaxBytesPerPrefix: *maxPrefix})'
-    for f in server.go session.go cmd/soar-server/main.go; do
+    # cmd/soar-server (pad5): DNS over TCP and several listen addresses
+    soar_replace "$d/cmd/soar-server/main.go" \
+$'\tlisten := flag.String("listen", ":53", "UDP address to serve DNS on")\n' \
+$'\tlisten := flag.String("listen", ":53", "UDP address to serve DNS on")\n\ttcpOn := flag.Bool("tcp", true, "also serve DNS over TCP on the -listen addresses; -listen may list several, comma-separated (unbar)")\n'
+    soar_replace "$d/cmd/soar-server/main.go" \
+$'\tpc, err := net.ListenPacket("udp", *listen)\n' \
+$'\tpc, err := listenAll(*listen, *tcpOn, log)\n'
+    soar_replace "$d/cmd/soar-server/main.go" \
+'"answer_padding", !*noPad,' \
+'"tcp", *tcpOn, "answer_padding", !*noPad,'
+    cat > "$d/cmd/soar-server/mux.go" <<'MUXEOF'
+// unbar: serve the tunnel zone on several UDP addresses and, with -tcp, over DNS-over-TCP on
+// the same addresses, all into one soar server, so a client's session is one session whichever
+// socket or transport its resolvers reach us on. A resolver falls back to TCP for an answer
+// that came back truncated, and some resolvers always ask over TCP; without a TCP listener
+// those paths are lost.
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// muxPacket is one query from any listener.
+type muxPacket struct {
+	b    []byte
+	addr net.Addr
+}
+
+// tcpAddr names one DNS-over-TCP connection. It is not a *net.UDPAddr, so the server's
+// amplification limit (UDP only) leaves it alone.
+type tcpAddr struct {
+	remote *net.TCPAddr
+	id     uint64
+}
+
+func (a *tcpAddr) Network() string { return "tcp" }
+func (a *tcpAddr) String() string  { return fmt.Sprintf("tcp/%d/%s", a.id, a.remote) }
+
+type tcpPeer struct {
+	c  net.Conn
+	mu sync.Mutex // one framed answer at a time
+}
+
+// muxConn is a net.PacketConn over every listener.
+type muxConn struct {
+	in     chan muxPacket
+	udp    []*net.UDPConn
+	done   chan struct{}
+	closed atomic.Bool
+	tcpLn  []net.Listener
+	log    *slog.Logger
+
+	mu     sync.Mutex
+	route  map[string]udpRoute // a UDP source -> the socket it reached us on
+	tcp    map[uint64]*tcpPeer
+	nextID uint64
+}
+
+type udpRoute struct {
+	i  int
+	at time.Time
+}
+
+// tcpIdle closes a DNS-over-TCP connection silent this long (RFC 7766 suggests seconds; a
+// resolver keeping one open for its next queries is welcome to).
+const tcpIdle = 2 * time.Minute
+
+// listenAll opens a UDP socket on each comma-separated address and, with tcp, a TCP
+// listener on each too.
+func listenAll(list string, tcp bool, log *slog.Logger) (net.PacketConn, error) {
+	m := &muxConn{in: make(chan muxPacket, 4096), done: make(chan struct{}), log: log,
+		route: make(map[string]udpRoute), tcp: make(map[uint64]*tcpPeer)}
+	for _, a := range strings.Split(list, ",") {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		// An explicit IPv6 wildcard is IPv6 only, so it can sit beside an IPv4 address
+		// (172.26.3.66:53,[::]:53); ":53" alone stays dual-stack.
+		un, tn := "udp", "tcp"
+		if h, _, err := net.SplitHostPort(a); err == nil && (h == "::" || h == "[::]") {
+			un, tn = "udp6", "tcp6"
+		}
+		ua, err := net.ResolveUDPAddr(un, a)
+		if err != nil {
+			m.Close()
+			return nil, err
+		}
+		uc, err := net.ListenUDP(un, ua)
+		if err != nil {
+			m.Close()
+			return nil, err
+		}
+		m.udp = append(m.udp, uc)
+		if tcp {
+			// TCP is a fallback path: a port another program holds there (a local stub
+			// resolver) costs the TCP listener, never the UDP service.
+			ln, err := net.Listen(tn, a)
+			if err != nil {
+				log.Warn("dns over tcp not served", "listen", a, "err", err)
+			} else {
+				m.tcpLn = append(m.tcpLn, ln)
+			}
+		}
+	}
+	if len(m.udp) == 0 {
+		return nil, errors.New("no -listen address")
+	}
+	for i, uc := range m.udp {
+		go m.readUDP(i, uc)
+	}
+	for _, ln := range m.tcpLn {
+		go m.accept(ln)
+	}
+	go m.prune()
+	return m, nil
+}
+
+func (m *muxConn) push(p muxPacket) {
+	select {
+	case m.in <- p:
+	case <-m.done:
+	default: // full: drop, as a full UDP socket buffer would
+	}
+}
+
+func (m *muxConn) readUDP(i int, uc *net.UDPConn) {
+	for {
+		buf := make([]byte, 4096)
+		n, a, err := uc.ReadFromUDP(buf)
+		if err != nil {
+			if m.closed.Load() {
+				return
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				continue
+			}
+			m.log.Warn("udp read", "err", err)
+			time.Sleep(10 * time.Millisecond)
+			continue
+		}
+		if len(m.udp) > 1 {
+			m.mu.Lock()
+			m.route[a.String()] = udpRoute{i: i, at: time.Now()}
+			m.mu.Unlock()
+		}
+		m.push(muxPacket{b: buf[:n], addr: a})
+	}
+}
+
+func (m *muxConn) accept(ln net.Listener) {
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			if m.closed.Load() {
+				return
+			}
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			m.log.Warn("tcp accept", "err", err)
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		go m.serveTCP(c)
+	}
+}
+
+func (m *muxConn) serveTCP(c net.Conn) {
+	ra, _ := c.RemoteAddr().(*net.TCPAddr)
+	m.mu.Lock()
+	m.nextID++
+	id := m.nextID
+	m.tcp[id] = &tcpPeer{c: c}
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.tcp, id)
+		m.mu.Unlock()
+		c.Close()
+	}()
+	addr := &tcpAddr{remote: ra, id: id}
+	var hdr [2]byte
+	for {
+		c.SetReadDeadline(time.Now().Add(tcpIdle))
+		if _, err := io.ReadFull(c, hdr[:]); err != nil {
+			return
+		}
+		n := int(binary.BigEndian.Uint16(hdr[:]))
+		if n == 0 || n > 4096 {
+			return
+		}
+		buf := make([]byte, n)
+		if _, err := io.ReadFull(c, buf); err != nil {
+			return
+		}
+		m.push(muxPacket{b: buf, addr: addr})
+	}
+}
+
+// prune forgets UDP routes not seen for a while.
+func (m *muxConn) prune() {
+	t := time.NewTicker(time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-m.done:
+			return
+		case now := <-t.C:
+			m.mu.Lock()
+			for k, r := range m.route {
+				if now.Sub(r.at) > 5*time.Minute {
+					delete(m.route, k)
+				}
+			}
+			m.mu.Unlock()
+		}
+	}
+}
+
+func (m *muxConn) ReadFrom(p []byte) (int, net.Addr, error) {
+	select {
+	case pkt := <-m.in:
+		return copy(p, pkt.b), pkt.addr, nil
+	case <-m.done:
+		return 0, nil, net.ErrClosed
+	}
+}
+
+func (m *muxConn) WriteTo(p []byte, addr net.Addr) (int, error) {
+	switch a := addr.(type) {
+	case *tcpAddr:
+		m.mu.Lock()
+		peer := m.tcp[a.id]
+		m.mu.Unlock()
+		if peer == nil || len(p) > 0xffff {
+			return 0, net.ErrClosed
+		}
+		msg := make([]byte, 2+len(p))
+		binary.BigEndian.PutUint16(msg, uint16(len(p)))
+		copy(msg[2:], p)
+		peer.mu.Lock()
+		defer peer.mu.Unlock()
+		peer.c.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		if _, err := peer.c.Write(msg); err != nil {
+			peer.c.Close()
+			return 0, err
+		}
+		return len(p), nil
+	case *net.UDPAddr:
+		return m.udpFor(a).WriteToUDP(p, a)
+	default:
+		return 0, fmt.Errorf("unknown address %T", addr)
+	}
+}
+
+// udpFor is the socket a UDP source reached us on, else the first of its address family.
+func (m *muxConn) udpFor(a *net.UDPAddr) *net.UDPConn {
+	if len(m.udp) == 1 {
+		return m.udp[0]
+	}
+	m.mu.Lock()
+	r, ok := m.route[a.String()]
+	m.mu.Unlock()
+	if ok {
+		return m.udp[r.i]
+	}
+	v4 := a.IP.To4() != nil
+	for _, uc := range m.udp {
+		la, _ := uc.LocalAddr().(*net.UDPAddr)
+		if la != nil && (la.IP.To4() != nil) == v4 {
+			return uc
+		}
+	}
+	return m.udp[0]
+}
+
+func (m *muxConn) Close() error {
+	if m.closed.Swap(true) {
+		return nil
+	}
+	close(m.done)
+	for _, uc := range m.udp {
+		uc.Close()
+	}
+	for _, ln := range m.tcpLn {
+		ln.Close()
+	}
+	m.mu.Lock()
+	for _, p := range m.tcp {
+		p.c.Close()
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *muxConn) LocalAddr() net.Addr {
+	if len(m.udp) > 0 {
+		return m.udp[0].LocalAddr()
+	}
+	return &net.UDPAddr{}
+}
+
+func (m *muxConn) SetDeadline(t time.Time) error      { return nil }
+func (m *muxConn) SetReadDeadline(t time.Time) error  { return nil }
+func (m *muxConn) SetWriteDeadline(t time.Time) error { return nil }
+MUXEOF
+    for f in server.go session.go cmd/soar-server/main.go cmd/soar-server/mux.go; do
         want="$(soar_patched_sha256 "$f")"
         got="$(sha256sum "$d/$f" | awk '{print $1}')"
         [[ "$got" == "$want" ]] || die "Patched soar $f does not match its pinned SHA-256 (expected $want, got $got); not building"
@@ -629,6 +954,15 @@ EOF
         val="${line#*=}"; val="${val# }"
         sysctl -q -w "$key=$val" >/dev/null 2>&1 || { failed=1; warn "  not allowed on this server: $key"; }
     done < "$SYSCTL_FILE"
+    # (1.0.13) default_qdisc only reaches an interface when it is set up again (at boot):
+    # give the default route's interface fq now, so BBR paces from the first install.
+    if grep -q "default_qdisc = fq" "$SYSCTL_FILE" && have tc && have ip; then
+        local dev
+        dev="$(ip -4 route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)"
+        if [[ -n "$dev" ]] && ! tc qdisc show dev "$dev" 2>/dev/null | grep -qw fq; then
+            tc qdisc replace dev "$dev" root mq 2>/dev/null || tc qdisc replace dev "$dev" root fq 2>/dev/null || true
+        fi
+    fi
     if [[ $failed -eq 0 ]]; then
         info "System tuning applied (UDP buffers)"
     else
@@ -991,7 +1325,19 @@ valid_ipv4() {
 }
 
 soar_listen_arg() {
-    if [[ -n "${LISTEN_IP:-}" ]]; then echo "$LISTEN_IP:53"; else echo ":53"; fi
+    if [[ -z "${LISTEN_IP:-}" ]]; then echo ":53"; return 0; fi
+    # (1.0.13) One IPv4 address leaves IPv6 resolvers out: with a soar-server that takes
+    # a list (pad5, the -tcp flag) and a global IPv6 address here, add the IPv6 wildcard.
+    if soar_supports_flag tcp && host_has_global_ipv6; then
+        echo "$LISTEN_IP:53,[::]:53"
+    else
+        echo "$LISTEN_IP:53"
+    fi
+}
+
+host_has_global_ipv6() {
+    have ip || return 1
+    ip -6 -o addr show scope global 2>/dev/null | grep -q inet6
 }
 
 # Programs holding udp/53 in a way that clashes with binding IP:53: on that

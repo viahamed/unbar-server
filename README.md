@@ -125,6 +125,10 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
 - از نسخهٔ 1.0.11 تنظیمات Soar از اسکریپت قابل تغییرند: `stream-window`،
   `max-streams`، `send-buffer`، `idle-timeout` و `max-bytes-per-prefix`
   (خالی یا `default` = پیش‌فرض خود Soar).
+- از نسخهٔ 1.0.13 سرور DNS را روی TCP هم جواب می‌دهد (ریزالوری که جواب
+  بریده‌شده می‌گیرد یا فقط TCP می‌پرسد، دیگر مسیرش قطع نمی‌شود) و وقتی روی یک
+  آی‌پی IPv4 گوش می‌دهد و سرور IPv6 عمومی دارد، روی IPv6 هم گوش می‌دهد. همهٔ این
+  مسیرها به یک سرور Soar می‌رسند. qdisc نوع fq هم همان لحظهٔ نصب اعمال می‌شود.
 - دسترسی فقط از ایران (`set geo iran`، پیش‌فرض خاموش): پورت 53 فقط برای
   ریزالورهای داخل ایران باز می‌ماند و لیست آی‌پی‌ها هر روز به‌روز می‌شود.
   وقتی روشن است، ریزالورهای عمومی خارج از ایران (مثل 8.8.8.8 و 1.1.1.1) کار نمی‌کنند.
@@ -661,6 +665,10 @@ examples use `example.com`; replace them with your own domain.
 - Since 1.0.11 Soar's tuning is set from the script: `stream-window`,
   `max-streams`, `send-buffer`, `idle-timeout` and `max-bytes-per-prefix`
   (empty or `default` = Soar's own default).
+- Since 1.0.13 the server answers DNS over TCP too (a resolver that got a
+  truncated answer, or asks over TCP only, keeps its path), and when it listens
+  on one IPv4 address on a server with public IPv6 it listens on IPv6 as well.
+  All of these feed one Soar server. The fq qdisc is applied at install time.
 - Iran-only access (`set geo iran`, off by default): port 53 stays open only
   to resolvers in Iran, with the address list refreshed daily. While it is on,
   public resolvers outside Iran (such as 8.8.8.8 and 1.1.1.1) do not work.
