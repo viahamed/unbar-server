@@ -129,6 +129,17 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
   بریده‌شده می‌گیرد یا فقط TCP می‌پرسد، دیگر مسیرش قطع نمی‌شود) و وقتی روی یک
   آی‌پی IPv4 گوش می‌دهد و سرور IPv6 عمومی دارد، روی IPv6 هم گوش می‌دهد. همهٔ این
   مسیرها به یک سرور Soar می‌رسند. qdisc نوع fq هم همان لحظهٔ نصب اعمال می‌شود.
+- باز هم در 1.0.13: نصب‌های تازه `stream-window` و `send-buffer` برابر 524288
+  (512 کیلوبایت)، `max-streams` 256، `idle-timeout` 180 ثانیه و
+  `max-bytes-per-prefix` 16777216 می‌گیرند (سرورهای قبلی مقدارهای خودشان را
+  نگه می‌دارند). حافظهٔ soar به نسبت RAM محدود می‌شود (`GOMEMLIMIT` حدود 60٪،
+  `MemoryHigh` حدود 75٪، `MemoryMax` حدود 90٪؛ با `set go-memlimit|memory-high|memory-max`
+  قابل تغییر، `auto` یا `off`). سروری که swap ندارد یک `/swapfile` (۲ گیگ یا کمتر
+  روی دیسک کوچک) می‌گیرد که `uninstall` فقط اگر خود اسکریپت ساخته باشد پاکش می‌کند.
+  روی systemd 253 به بالا لاگ‌های تکراری soar فیلتر می‌شوند و `serving`، پایان سشن،
+  خطای dial و هشدار/خطاها می‌مانند (`set verbose-logs on` همه را نگه می‌دارد)؛
+  ژورنال سیستم ۲ روز لاگ نگه می‌دارد. drop-inهای شما در
+  `/etc/systemd/system/unbar-soar.service.d/` دست نمی‌خورند.
 - دسترسی فقط از ایران (`set geo iran`، پیش‌فرض خاموش): پورت 53 فقط برای
   ریزالورهای داخل ایران باز می‌ماند و لیست آی‌پی‌ها هر روز به‌روز می‌شود.
   وقتی روشن است، ریزالورهای عمومی خارج از ایران (مثل 8.8.8.8 و 1.1.1.1) کار نمی‌کنند.
@@ -490,6 +501,10 @@ sudo unbar-server set max-streams 256          # حداکثر استریم هر 
 sudo unbar-server set send-buffer 1048576      # بافر ارسال (دانلود) هر استریم (بایت؛ default = 256KB)
 sudo unbar-server set idle-timeout 300         # بستن سشن بی‌صدا بعد از این چند ثانیه (default = 120)
 sudo unbar-server set max-bytes-per-prefix 16777216  # سقف بایت در ثانیه به هر رنج /24 ریزالور (default = 8MB)
+sudo unbar-server set memory-max 1800M         # سقف سخت حافظهٔ soar (auto = حدود 90٪ RAM؛ off؛ 1.0.13)
+sudo unbar-server set memory-high 1500M        # بالای این مقدار حافظهٔ soar فشرده/کند می‌شود (auto = حدود 75٪ RAM؛ off)
+sudo unbar-server set go-memlimit 1200MiB      # سقف نرم حافظهٔ Go (auto = حدود 60٪ RAM؛ off)
+sudo unbar-server set verbose-logs on          # نگه داشتن همهٔ لاگ‌های soar (off = فیلتر لاگ‌های تکراری؛ systemd 253+)
 sudo unbar-server set geo iran                 # فقط ریزالورهای ایران (off = همه؛ پیش‌فرض off)
 sudo unbar-server set geo iran+public          # ایران + ریزالورهای عمومی اپ (1.0.12)
 sudo unbar-server resolvers [S] [N]            # پرکارترین ریزالورها (S ثانیه گوش، پیش‌فرض 15؛ N ردیف، پیش‌فرض 10)
@@ -669,6 +684,21 @@ examples use `example.com`; replace them with your own domain.
   truncated answer, or asks over TCP only, keeps its path), and when it listens
   on one IPv4 address on a server with public IPv6 it listens on IPv6 as well.
   All of these feed one Soar server. The fq qdisc is applied at install time.
+- Also in 1.0.13:
+  - New installs get `stream-window` and `send-buffer` 524288 (512 KiB),
+    `max-streams` 256, `idle-timeout` 180 s and `max-bytes-per-prefix`
+    16777216. Existing servers keep their own values.
+  - soar's memory is capped by RAM: `GOMEMLIMIT` ~60%, `MemoryHigh` ~75%,
+    `MemoryMax` ~90% (override with `set go-memlimit|memory-high|memory-max`,
+    `auto` or `off`).
+  - A server with no swap gets a swap file (`/swapfile`, 2 GiB or less on a
+    small disk, swappiness 10); `uninstall` removes it only if the script made it.
+  - On systemd 253+ routine soar log lines (session counters, stream end/reset,
+    session closing) are filtered; `serving`, session end, dial failures and
+    warnings/errors stay (`set verbose-logs on` keeps everything). The system
+    journal keeps 2 days of logs.
+  - Drop-ins you put in `/etc/systemd/system/unbar-soar.service.d/` are never
+    touched and still override the unit.
 - Iran-only access (`set geo iran`, off by default): port 53 stays open only
   to resolvers in Iran, with the address list refreshed daily. While it is on,
   public resolvers outside Iran (such as 8.8.8.8 and 1.1.1.1) do not work.
@@ -1033,6 +1063,10 @@ sudo unbar-server set max-streams 256          # streams per session (1-256; def
 sudo unbar-server set send-buffer 1048576      # per-stream send (download) buffer (bytes; default = 256KB)
 sudo unbar-server set idle-timeout 300         # end silent sessions after this many seconds (default = 120)
 sudo unbar-server set max-bytes-per-prefix 16777216  # answer bytes/s to one resolver /24 (default = 8MB)
+sudo unbar-server set memory-max 1800M         # soar's hard memory cap (auto = ~90% of RAM; off; 1.0.13)
+sudo unbar-server set memory-high 1500M        # soar is reclaimed/throttled above this (auto = ~75% of RAM; off)
+sudo unbar-server set go-memlimit 1200MiB      # Go soft memory limit (auto = ~60% of RAM; off)
+sudo unbar-server set verbose-logs on          # keep every soar log line (off = filter routine lines; systemd 253+)
 sudo unbar-server set geo iran                 # only resolvers in Iran (off = everyone; default off)
 sudo unbar-server set geo iran+public          # Iran + the app's public resolvers (1.0.12)
 sudo unbar-server resolvers [S] [N]            # busiest resolvers (listen S s, default 15; top N, default 10)

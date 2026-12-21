@@ -15,6 +15,10 @@
 #      this server, so its path must not be guessable; see random_subfile)
 #   4. Also prints the direct unbar:// link for import into the app
 #
+# 1.0.13 also caps soar's memory by RAM (GOMEMLIMIT, MemoryHigh, MemoryMax),
+# filters routine soar log lines (systemd 253+), keeps 2 days of journal, and
+# adds a swap file on a server with none (see ensure_swap).
+#
 # Every settings change goes through this script only, and every
 # mutating command calls regen at the end, so the sub file is always up to date.
 # If you change settings by hand, run `unbar-server regen` once.
@@ -36,7 +40,7 @@
 #   sudo unbar-server status           # service and settings status
 #   sudo unbar-server show             # print the sub link and the unbar:// link
 #   sudo unbar-server regen            # rebuild the sub file from settings
-#   sudo unbar-server set name ...     # change one setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)
+#   sudo unbar-server set name ...     # change one setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|memory-high|memory-max|go-memlimit|verbose-logs|geo)
 #   sudo unbar-server rotate-key       # generate a new key (old configs are invalidated)
 #   sudo unbar-server update           # update everything: this script, soar-server, system tuning, services
 #   sudo unbar-server logs [N]         # last N lines (default 20) of both unbar services
@@ -72,7 +76,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="12"
+VERSION="13"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -83,10 +87,14 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.12"
+SELF_PIN="v1.0.13"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
+# (1.0.13) journal retention drop-in and the swap file this script may create
+JOURNALD_DROPIN="/etc/systemd/journald.conf.d/unbar-retention.conf"
+SWAPFILE="/swapfile"
+SWAP_FSTAB_MARK="# unbar-server swap file (removed by unbar-server uninstall)"
 
 ETC_DIR="/etc/unbar-server"
 SETTINGS_FILE="$ETC_DIR/settings"
@@ -930,6 +938,9 @@ padding_setting() {
 # touches no other config. Each key is applied on its own: some VPS types
 # (OpenVZ/LXC containers) do not allow some keys; those are only warned about.
 apply_system_tuning() {
+    # (1.0.13) a vm.swappiness line an admin added to this file is carried over
+    local keep_swappiness=""
+    keep_swappiness="$(grep -E '^[[:space:]]*vm\.swappiness[[:space:]]*=' "$SYSCTL_FILE" 2>/dev/null | tail -1 || true)"
     cat > "$SYSCTL_FILE" <<'EOF'
 # Written by unbar-server (rewritten on every update). Remove with: unbar-server uninstall
 # UDP buffers for bursts of DNS queries
@@ -945,6 +956,12 @@ EOF
     modprobe tcp_bbr 2>/dev/null || true
     if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
         printf '%s\n' "# Server -> website TCP" "net.core.default_qdisc = fq" "net.ipv4.tcp_congestion_control = bbr" >> "$SYSCTL_FILE"
+    fi
+    # (1.0.13) With the swap file this script made (ensure_swap): swap out only under real pressure
+    if [[ "$(get_setting SWAPFILE_CREATED)" == "1" ]]; then
+        printf '%s\n' "# Swap file made by unbar-server: used only under memory pressure" "vm.swappiness = 10" >> "$SYSCTL_FILE"
+    elif [[ -n "$keep_swappiness" ]]; then
+        printf '%s\n' "# Kept from the previous version of this file" "$keep_swappiness" >> "$SYSCTL_FILE"
     fi
     chmod 644 "$SYSCTL_FILE"
     local line key val failed=0
@@ -974,6 +991,150 @@ remove_system_tuning() {
     [[ -f "$SYSCTL_FILE" ]] || return 0
     rm -f "$SYSCTL_FILE"
     sysctl --system >/dev/null 2>&1 || true
+}
+
+# ---------- Swap (1.0.13) ----------
+# Small VPSes (1-2 GB, often without swap) can run out of memory while Go
+# builds soar-server, or when soar holds many sessions' buffers. When the
+# host has no swap at all, a swap file is made at $SWAPFILE: 2 GiB, or less
+# on a small disk (half the free space on /, always leaving 1 GiB free; none
+# below 512 MiB). It is marked as ours (SWAPFILE_CREATED in the settings and
+# a comment line above its /etc/fstab entry), so uninstall removes only a
+# swap file this script made. Swap the admin set up (active or listed in
+# fstab), an existing $SWAPFILE, a container that refuses swapon, and SWAP=off
+# in the settings are all left alone.
+swap_active() { [[ "$(awk 'NR > 1' /proc/swaps 2>/dev/null | wc -l)" -gt 0 ]]; }
+
+swap_make_file() {  # swap_make_file MiB -> 0 when $SWAPFILE is on as swap
+    local mb="$1" how
+    for how in fallocate dd; do
+        rm -f "$SWAPFILE"
+        ( umask 077; : > "$SWAPFILE" ) || return 1
+        if [[ "$how" == "fallocate" ]]; then
+            have fallocate || continue
+            fallocate -l "${mb}M" "$SWAPFILE" 2>/dev/null || continue
+        else
+            dd if=/dev/zero of="$SWAPFILE" bs=1M count="$mb" 2>/dev/null || continue
+        fi
+        chmod 600 "$SWAPFILE"
+        # Some filesystems refuse a fallocated swap file (holes); dd is the fallback
+        if mkswap "$SWAPFILE" >/dev/null 2>&1 && swapon "$SWAPFILE" 2>/dev/null; then
+            return 0
+        fi
+    done
+    rm -f "$SWAPFILE"
+    return 1
+}
+
+ensure_swap() {
+    [[ "$(get_setting SWAP)" != "off" ]] || return 0
+    if [[ "$(get_setting SWAPFILE_CREATED)" == "1" ]]; then
+        # Ours already: only make sure it is on (fstab turns it on at boot)
+        if [[ -f "$SWAPFILE" ]] && ! grep -q "^${SWAPFILE}[[:space:]]" /proc/swaps 2>/dev/null; then
+            swapon "$SWAPFILE" 2>/dev/null || true
+        fi
+        return 0
+    fi
+    swap_active && return 0
+    if ! [[ -r /proc/swaps ]] || ! have mkswap || ! have swapon; then
+        return 0
+    fi
+    if [[ -e "$SWAPFILE" ]]; then
+        info "No active swap, but $SWAPFILE exists (not made by unbar-server); left alone"
+        return 0
+    fi
+    if grep -qE '^[[:space:]]*[^#[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+swap[[:space:]]' /etc/fstab 2>/dev/null; then
+        info "No active swap, but /etc/fstab lists one (turned off on purpose?); left alone"
+        return 0
+    fi
+    local avail mb
+    avail="$(df -Pm / 2>/dev/null | awk 'NR == 2 { print $4 }')"
+    [[ "$avail" =~ ^[0-9]+$ ]] || return 0
+    mb=2048
+    (( avail / 2 < mb )) && mb=$(( avail / 2 ))
+    (( avail - 1024 < mb )) && mb=$(( avail - 1024 ))
+    if (( mb < 512 )); then
+        warn "No swap on this server and too little free disk (${avail} MiB) for a swap file; continuing without"
+        return 0
+    fi
+    info "No swap on this server; creating a ${mb} MiB swap file at $SWAPFILE"
+    if ! swap_make_file "$mb"; then
+        warn "Could not turn on a swap file here (container VPS?); continuing without swap"
+        return 0
+    fi
+    if ! grep -qF "$SWAP_FSTAB_MARK" /etc/fstab 2>/dev/null; then
+        # the last line of fstab may lack its newline
+        [[ -s /etc/fstab && -n "$(tail -c 1 /etc/fstab)" ]] && echo >> /etc/fstab
+        printf '%s\n%s\n' "$SWAP_FSTAB_MARK" "$SWAPFILE none swap sw 0 0" >> /etc/fstab
+    fi
+    set_setting SWAPFILE_CREATED 1
+    info "Swap file on: $SWAPFILE (${mb} MiB, swappiness 10; removed by uninstall)"
+}
+
+# Uninstall: remove the swap file only when this script made it
+remove_swap() {
+    local ours=0 tmp
+    [[ "$(get_setting SWAPFILE_CREATED)" == "1" ]] && ours=1
+    grep -qF "$SWAP_FSTAB_MARK" /etc/fstab 2>/dev/null && ours=1
+    [[ $ours -eq 1 ]] || return 0
+    if grep -q "^${SWAPFILE}[[:space:]]" /proc/swaps 2>/dev/null && ! swapoff "$SWAPFILE" 2>/dev/null; then
+        warn "Could not turn off the swap file $SWAPFILE (memory is short?); it is kept with its /etc/fstab entry"
+        warn "Remove it later with: swapoff $SWAPFILE && rm $SWAPFILE, then delete its two lines in /etc/fstab"
+        return 0
+    fi
+    if grep -qF "$SWAP_FSTAB_MARK" /etc/fstab 2>/dev/null; then
+        tmp="$(mktemp)"
+        # Drop the mark line and the swap entry right after it; everything else stays as it was
+        awk -v m="$SWAP_FSTAB_MARK" -v f="$SWAPFILE" \
+            '$0 == m { skip = 1; next } skip && $1 == f { skip = 0; next } { skip = 0; print }' \
+            /etc/fstab > "$tmp" && cat "$tmp" > /etc/fstab
+        rm -f "$tmp"
+    fi
+    rm -f "$SWAPFILE"
+    info "Removed the swap file unbar-server made ($SWAPFILE)"
+}
+
+# ---------- Journal retention (1.0.13) ----------
+# soar logs session and stream events; on a busy server that fills the
+# journal (and the disk) quickly. A journald drop-in keeps 2 days of logs.
+# MaxRetentionSec applies to the whole system journal, not only unbar.
+# JOURNAL_RETENTION in the settings changes it (a journald time such as
+# 7day); off = no drop-in. Uninstall removes the drop-in.
+journald_restart() {
+    # On old systemd a journald restart could cut running services' log
+    # streams; there the drop-in takes effect at the next boot instead.
+    if [[ "$(systemd_version)" -ge 235 ]]; then
+        systemctl restart systemd-journald 2>/dev/null || true
+    fi
+}
+
+apply_journal_retention() {
+    local r want
+    r="$(get_setting JOURNAL_RETENTION)"
+    r="${r:-2day}"
+    if [[ "$r" == "off" ]]; then
+        remove_journal_retention
+        return 0
+    fi
+    if ! [[ "$r" =~ ^[1-9][0-9]*(s|sec|min|h|hour|d|day|days|w|week|weeks|month|months|y|year|years)?$ ]]; then
+        warn "JOURNAL_RETENTION=$r is not a journald time (e.g. 2day); using 2day"
+        r="2day"
+    fi
+    want="$(printf '%s\n%s\n%s' "# Written by unbar-server (rewritten on every update). Remove with: unbar-server uninstall" "[Journal]" "MaxRetentionSec=$r")"
+    if [[ -f "$JOURNALD_DROPIN" ]] && [[ "$(cat "$JOURNALD_DROPIN")" == "$want" ]]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$JOURNALD_DROPIN")"
+    printf '%s\n' "$want" > "$JOURNALD_DROPIN"
+    chmod 644 "$JOURNALD_DROPIN"
+    journald_restart
+    info "System journal keeps $r of logs ($JOURNALD_DROPIN)"
+}
+
+remove_journal_retention() {
+    [[ -f "$JOURNALD_DROPIN" ]] || return 0
+    rm -f "$JOURNALD_DROPIN"
+    journald_restart
 }
 
 # ---------- Caddy ----------
@@ -1157,11 +1318,59 @@ soar_hardening_lines() {
 # reads it and hands the service a private copy; older systemd reads the file directly.
 soar_uses_credential() { [[ "$(systemd_version)" -ge 248 ]]; }
 
+# Memory caps for soar (1.0.13). Without them a burst of sessions (each with
+# its stream windows and send buffers) can push the whole server into the
+# kernel OOM killer, which may pick another process. Computed from total RAM
+# whenever the unit is written:
+#   Environment=GOMEMLIMIT  ~60% of RAM  Go's GC works harder above it (soft limit)
+#   MemoryHigh              ~75% of RAM  the kernel reclaims/throttles soar above it (systemd 231+)
+#   MemoryMax               ~90% of RAM  hard cap: only soar is killed, and Restart= brings it back
+# GO_MEMLIMIT / MEMORY_HIGH / MEMORY_MAX in the settings override each one
+# (empty = from RAM, off = no line): set go-memlimit|memory-high|memory-max.
+# On a 2 GB server this gives about 1200MiB / 1500M / 1800M.
+mem_total_mib() {
+    awk '/^MemTotal:/ { printf "%d", $2 / 1024 }' /proc/meminfo 2>/dev/null || true
+}
+
+soar_memory_lines() {
+    local ram gm mh mm
+    ram="$(mem_total_mib)"
+    gm="$(get_setting GO_MEMLIMIT)"; mh="$(get_setting MEMORY_HIGH)"; mm="$(get_setting MEMORY_MAX)"
+    if [[ "$ram" =~ ^[0-9]+$ ]] && [[ "$ram" -ge 256 ]]; then
+        [[ -n "$gm" ]] || gm="$(( ram * 60 / 100 ))MiB"
+        [[ -n "$mh" ]] || mh="$(( ram * 75 / 100 ))M"
+        [[ -n "$mm" ]] || mm="$(( ram * 90 / 100 ))M"
+    fi
+    if [[ -n "$gm" && "$gm" != "off" ]]; then echo "Environment=GOMEMLIMIT=$gm"; fi
+    if [[ "$(systemd_version)" -ge 231 ]]; then
+        if [[ -n "$mh" && "$mh" != "off" ]]; then echo "MemoryHigh=$mh"; fi
+        if [[ -n "$mm" && "$mm" != "off" ]]; then echo "MemoryMax=$mm"; fi
+    fi
+    return 0
+}
+
+# Log filter for soar (1.0.13, systemd 253+ only: LogFilterPatterns). soar
+# logs every session's periodic counters and every stream's end; on a busy
+# server that is most of the journal. These routine lines are dropped before
+# they are stored; "serving" (the health check reads it), session end, dial
+# failed and WARN/ERROR lines stay. VERBOSE_LOGS=1 (set verbose-logs on)
+# keeps every line.
+soar_log_filter_lines() {
+    [[ "$(get_setting VERBOSE_LOGS)" != "1" ]] || return 0
+    [[ "$(systemd_version)" -ge 253 ]] || return 0
+    printf '%s\n' \
+        'LogFilterPatterns=~msg=.unbar[[:space:]]sessions?.[[:space:]](n|sid)=' \
+        'LogFilterPatterns=~msg=.unbar[[:space:]]stream[[:space:]](end|reset)' \
+        'LogFilterPatterns=~msg=.unbar[[:space:]]session[[:space:]]closing'
+}
+
 # -allow-ports any (1.0.10)
 # -no-pad when padding is off (1.0.11), and only if the binary knows the flag
+# Memory caps and the log filter (1.0.13). Only this file is rewritten: an
+# admin's drop-ins in $SOAR_UNIT.d/ are never touched and still override it.
 write_soar_unit() {
     load_settings
-    local svc_user caps key_arg cred_line="" listen hard pad_arg="" sw mx sb it mp
+    local svc_user caps key_arg cred_line="" listen hard pad_arg="" sw mx sb it mp mem logf
     svc_user="$(run_user "$SOAR_USER")"
     caps="$(ambient_caps_line)"
     hard="$(soar_hardening_lines)"
@@ -1196,6 +1405,8 @@ write_soar_unit() {
         soar_supports_flag idle-timeout && pad_arg+=" -idle-timeout $it" \
             || warn "idle-timeout is set, but this soar-server does not support it (run 'unbar-server update')"
     fi
+    mem="$(soar_memory_lines)"
+    logf="$(soar_log_filter_lines)"
     key_arg="$KEY_FILE"
     if soar_uses_credential; then
         cred_line="LoadCredential=key:$KEY_FILE"
@@ -1220,6 +1431,8 @@ NoNewPrivileges=true
 PrivateTmp=true
 $caps
 $hard
+$mem
+$logf
 
 [Install]
 WantedBy=multi-user.target
@@ -1410,6 +1623,22 @@ soar_restart_checked() {
     info "Restarting soar; watching it for ${SOAR_WATCH} s"
     systemctl restart unbar-soar 2>/dev/null || true
     soar_started
+}
+
+# Rewrite the soar unit and restart soar checked (1.0.13); when soar does not
+# stay up, the previous unit is put back and soar restarted on it (returns 1).
+soar_unit_apply_checked() {
+    rm -f "$SOAR_UNIT.unbar-prev"
+    [[ -f "$SOAR_UNIT" ]] && cp -p "$SOAR_UNIT" "$SOAR_UNIT.unbar-prev"
+    write_soar_unit
+    if soar_restart_checked; then
+        rm -f "$SOAR_UNIT.unbar-prev"
+        return 0
+    fi
+    [[ -f "$SOAR_UNIT.unbar-prev" ]] && cp -p "$SOAR_UNIT.unbar-prev" "$SOAR_UNIT" && rm -f "$SOAR_UNIT.unbar-prev"
+    systemctl daemon-reload
+    systemctl restart unbar-soar || true
+    return 1
 }
 
 # rollback: put back the soar-server binary the last update replaced
@@ -1801,8 +2030,9 @@ cmd_setup() {
     # there is no settings file and the if block above does not run (first-install bug, line 694).
     # Email is the same: in file mode it is not asked with ask, so
     # without an initial value, set_setting EMAIL below would have crashed too.
-    local zone="" sub="" name="" email="" ns_host="" parent="" subfile="" serve_mode="" https_port=""
+    local zone="" sub="" name="" email="" ns_host="" parent="" subfile="" serve_mode="" https_port="" fresh=1
     if [[ -f "$SETTINGS_FILE" ]]; then
+        fresh=0
         warn "Setup has run before; previous values are shown as defaults"
         zone="$(get_setting ZONE)"; sub="$(get_setting SUB_DOMAIN)"
         name="$(get_setting NAME)"; email="$(get_setting EMAIL)"
@@ -1918,15 +2148,29 @@ cmd_setup() {
     set_setting NAME "$name"
     set_setting EMAIL "$email"
     set_setting NS_HOST "$ns_host"
+    # Soar tuning for a new install (1.0.13; the values tested on a live 2 GB
+    # server): 512 KiB stream window and send buffer, 256 streams per session,
+    # 180 s idle timeout, 16 MiB/s per resolver prefix. A server set up before
+    # keeps its own values (setup run again and update never change them).
+    if [[ $fresh -eq 1 ]]; then
+        set_setting STREAM_WINDOW 524288
+        set_setting SEND_BUFFER 524288
+        set_setting MAX_STREAMS 256
+        set_setting IDLE_TIMEOUT 180s
+        set_setting MAX_BYTES_PER_PREFIX 16777216
+    fi
 
     free_port_53
     install_prereqs
+    # Swap first (1.0.13): building soar-server with Go needs memory a small VPS may not have
+    ensure_swap
     install_go
     # Pinned Soar version (item 7): never "latest" from the GitHub API.
     install_soar "$SOAR_BUILD"
     ensure_users
     [[ -f "$KEY_FILE" ]] || generate_key
     apply_system_tuning
+    apply_journal_retention
     write_soar_unit
     set_setting SCRIPT_VERSION "$VERSION"
     if [[ "$serve_mode" == "caddy" ]]; then
@@ -1987,6 +2231,7 @@ cmd_status() {
     echo "  Soar version: $(installed_soar_tag) (binary: $([ -x $BIN_DIR/soar-server ] && echo present || echo missing))"
     echo "  Listen:     $(soar_listen_arg)"
     echo "  Stream window: $(get_setting STREAM_WINDOW) | Max streams: $(get_setting MAX_STREAMS) | Send buffer: $(get_setting SEND_BUFFER) | Idle timeout: $(get_setting IDLE_TIMEOUT) | Max bytes/prefix: $(get_setting MAX_BYTES_PER_PREFIX) (empty = default)"
+    echo "  Memory caps: $(soar_memory_lines | sed 's/^Environment=//' | tr '\n' ' ')| Log filter: $(if [[ -n "$(soar_log_filter_lines)" ]]; then echo on; else echo off; fi) (drop-ins in $SOAR_UNIT.d/ override these)"
     echo "  DNS access (geo): $(geo_setting)$([[ "$(geo_setting)" != off ]] && ! nft list table inet "$GEO_TABLE" >/dev/null 2>&1 && echo ' (rule NOT active; run: unbar-server geo-refresh)')"
     echo "  Answer padding: $(padding_setting)$(soar_supports_nopad || echo ' (not in this soar-server; run update)')"
     echo "  Public key: $(cat "$PUBKEY_FILE" 2>/dev/null || echo '—')"
@@ -2113,7 +2358,7 @@ cmd_regen() {
 cmd_set() {
     need_root
     local key="$1" value="$2"
-    [[ -n "$key" && -n "$value" ]] || die "Usage: unbar-server set <name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo> <value>"
+    [[ -n "$key" && -n "$value" ]] || die "Usage: unbar-server set <name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|memory-high|memory-max|go-memlimit|verbose-logs|geo> <value>"
     load_settings
     case "$key" in
         name)
@@ -2277,6 +2522,52 @@ cmd_set() {
                 info "DNS access rule is off; DNS is open to everyone"
             fi
             ;;
+        memory-high|memory-max|go-memlimit|verbose-logs)
+            # soar's memory caps and log filter (1.0.13; see soar_memory_lines and
+            # soar_log_filter_lines). auto = from RAM; off = no line in the unit.
+            local mkey old shown
+            case "$key" in
+                memory-high|memory-max)
+                    mkey=MEMORY_HIGH
+                    [[ "$key" == "memory-max" ]] && mkey=MEMORY_MAX
+                    case "$value" in
+                        auto) value="" ;;
+                        off) ;;
+                        *) [[ "$value" =~ ^[1-9][0-9]*[KMGT]?$ || "$value" =~ ^([1-9][0-9]?|100)%$ ]] \
+                               || die "Invalid value: $value ($key is a size such as 1500M or 2G, a share of RAM such as 75%, auto or off)" ;;
+                    esac
+                    shown="${value:-auto}"
+                    ;;
+                go-memlimit)
+                    mkey=GO_MEMLIMIT
+                    case "$value" in
+                        auto) value="" ;;
+                        *[0-9]M|*[0-9]G) value="${value}iB" ;;  # 1200M -> 1200MiB
+                    esac
+                    [[ -z "$value" || "$value" == "off" || "$value" =~ ^[1-9][0-9]*(MiB|GiB)$ ]] \
+                        || die "Invalid value: $value (go-memlimit is a size such as 1200MiB or 1GiB, auto or off)"
+                    shown="${value:-auto}"
+                    ;;
+                verbose-logs)
+                    mkey=VERBOSE_LOGS
+                    case "$value" in
+                        on) value=1; shown=on ;;
+                        off) value=""; shown=off ;;
+                        *) die "Invalid value: $value (verbose-logs is on or off)" ;;
+                    esac
+                    [[ "$(systemd_version)" -ge 253 ]] \
+                        || warn "This systemd ($(systemd_version)) has no LogFilterPatterns (253+); soar logs every line either way"
+                    ;;
+            esac
+            old="$(get_setting "$mkey")"
+            set_setting "$mkey" "$value"
+            if soar_unit_apply_checked; then
+                info "$key is $shown"
+            else
+                set_setting "$mkey" "$old"
+                die "soar did not stay up with $key $shown; the previous unit and setting were put back"
+            fi
+            ;;
         stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)
             # Per-stream receive window / send buffer in bytes, streams per session,
             # or idle session timeout in seconds (1.0.11). default = the library
@@ -2310,7 +2601,7 @@ cmd_set() {
                 die "soar did not stay up with $key ${value:-default}; the previous unit was put back"
             fi
             ;;
-        *) die "Unknown key: $key (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)" ;;
+        *) die "Unknown key: $key (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|memory-high|memory-max|go-memlimit|verbose-logs|geo)" ;;
     esac
     regen_sub
     info "Setting changed and the sub file is up to date"
@@ -2460,6 +2751,8 @@ reconcile() {
     load_settings
     local before after restart_soar=0 tag current bin_swapped=0 unit_changed=0
     SOAR_ROLLED_BACK=0
+    # 0) swap (1.0.13): before a possible Go build, on a server with no swap at all
+    ensure_swap
     # 1) soar-server — pinned version (item 7), never "latest".
     # SOAR_BUILD (1.0.11) also names the Unbar padding change, so a server on
     # plain v0.2.6 is rebuilt once with it.
@@ -2488,8 +2781,9 @@ reconcile() {
             install_caddy
         fi
     fi
-    # 2) system tuning
+    # 2) system tuning, and the journal retention drop-in (1.0.13)
     apply_system_tuning
+    apply_journal_retention
     # 2b) server DNS: only where unbar already turned the resolved stub off
     if [[ -f "$RESOLVED_DROPIN" ]]; then
         apply_resolved_config
@@ -2613,12 +2907,18 @@ cmd_uninstall() {  # cmd_uninstall [--yes]
     systemctl disable --now unbar-soar unbar-caddy 2>/dev/null || true
     geo_remove
     geo_remove_units
+    # (1.0.13) before $ETC_DIR goes: the settings say whether the swap file is ours
+    remove_swap
     rm -f "$SOAR_UNIT" "$CADDY_UNIT"
     rm -f "$BIN_DIR/unbar"
     systemctl daemon-reload
     rm -rf "$ETC_DIR" "$WEB_ROOT" "$BIN_DIR/soar-server"
     remove_system_tuning
+    remove_journal_retention
     restore_server_dns
+    if [[ -d "$SOAR_UNIT.d" ]]; then
+        info "Your drop-ins in $SOAR_UNIT.d/ were left in place; remove them by hand if you do not want them"
+    fi
     info "Removed (Caddy and Go binaries are untouched; remove them by hand if you do not want them)"
 }
 
@@ -2783,7 +3083,7 @@ usage() {
     echo "  sudo unbar-server regen            Rebuild the sub file"
     echo "  sudo unbar-server resolvers [S] [N]   Busiest DNS resolvers sending queries (listen S s, default 15; top N, default 10)"
     echo "  sudo unbar-server geo-refresh         Refresh the address lists and re-apply the DNS access rule (geo iran or iran+public)"
-    echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|geo)"
+    echo "  sudo unbar-server set <key> <value>   Change a setting (name|zone|sub|email|file|https-port|listen|padding|stream-window|max-streams|send-buffer|idle-timeout|max-bytes-per-prefix|memory-high|memory-max|go-memlimit|verbose-logs|geo)"
     echo "  sudo unbar-server rotate-key       Generate a new key"
     echo "  sudo unbar-server update           Update everything (script, soar-server, tuning, services)"
     echo "  sudo unbar-server logs [N]         Last N lines (default 20) of both services"
