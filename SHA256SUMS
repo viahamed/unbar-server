@@ -1,12 +1,12 @@
-# SHA-256 checksums for the unbar-server release named below (item 7, 1.0.4; ... 1.0.13).
+# SHA-256 checksums for the unbar-server release named below (item 7, 1.0.4; ... 1.0.13, 1.0.14).
 # Published in this repo. install.sh and the script's self-update read the
 # release tag from LATEST (on the `latest` branch), fetch this file from that
 # tag and verify the downloaded unbar-server against it before installing or
 # executing it.
-# Release: v1.0.13 (this commit is tagged v1.0.13 and the `latest` branch points at it).
+# Release: v1.0.14 (this commit is tagged v1.0.14 and the `latest` branch points at it).
 # For the next release follow the README maintainers section: bump VERSION,
 # SELF_PIN, PINNED_REF and LATEST, regenerate this file with
 # "sha256sum unbar-server install.sh > SHA256SUMS" (then re-add this header),
 # commit on main, tag the commit, then move the `latest` branch to it.
-afb8955646b3fedd4df5c17f373e40c0c25802365aa444f088b30ca2cd34e0e5  unbar-server
-20c4e54b81c692667b2b85d00b3a0ae5b94005a19a73211be4d724bafe265378  install.sh
+8b97146e05d9ccc573abe46b494bbad004e52a89ef63d310bd96122cd5eeee75  unbar-server
+f4366c93f9a3552c71b04e03f30f232e147523f5b8abac0938c0a9c0666f4738  install.sh

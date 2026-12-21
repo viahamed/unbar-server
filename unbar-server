@@ -76,7 +76,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="13"
+VERSION="14"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -87,7 +87,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.13"
+SELF_PIN="v1.0.14"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -3126,19 +3126,29 @@ geo_setting() {
     esac
 }
 
-# Public resolvers (1.0.12, geo iran+public): the providers in the Unbar app's
-# public resolver list (core/public-resolvers.txt). A public resolver reaches
-# this server from its own outgoing addresses, never from 8.8.8.8 or 1.1.1.1,
-# so the allowed ranges are each provider's published egress or its network:
-# Google Public DNS (publicdns.json), Cloudflare (ips-v4/ips-v6), and the
-# prefixes announced by Quad9 (AS19281), AdGuard (AS212772), DNS.SB (AS24013),
-# Control D (AS398962) and OpenDNS (AS36692), from RIPEstat.
+# Public resolvers (1.0.12, geo iran+public; list widened in 1.0.14): every
+# well-known public resolver, including all of those in the Unbar app's list
+# (core/public-resolvers.txt). A public resolver reaches this server from its
+# own outgoing addresses, never from 8.8.8.8 or 1.1.1.1, so the allowed ranges
+# are each provider's published egress or the prefixes its own network (AS)
+# announces, from RIPEstat:
+#   Google Public DNS (publicdns.json), Cloudflare (ips-v4/ips-v6),
+#   Quad9 AS19281 (+ its PCH/WoodyNet egress AS42), AdGuard AS212772, DNS.SB AS24013, Control D AS398962,
+#   OpenDNS/Cisco Umbrella AS36692, NextDNS AS34939, CleanBrowsing AS205157,
+#   Comodo Secure DNS AS23393, Yandex DNS AS13238, UltraDNS/Vercara AS12008,
+#   SafeDNS AS57926, UncensoredDNS AS198794, Mullvad DNS AS39351,
+#   Quad101/TWNIC AS131621.
+# Resolvers that sit inside big carrier or cloud networks (Level3 4.2.2.x,
+# Hurricane Electric 74.82.42.42, DNS.WATCH) get only their own /24, so the
+# whole carrier is not opened. Chinese resolvers (AliDNS, DNSPod, 114DNS,
+# Baidu) are left out: their networks are whole public clouds.
 GEO_PUB4="$ETC_DIR/geo-pub4.zone"
 GEO_PUB6="$ETC_DIR/geo-pub6.zone"
 GEO_PUB_GOOGLE="https://www.gstatic.com/ipranges/publicdns.json"
 GEO_PUB_CF4="https://www.cloudflare.com/ips-v4"
 GEO_PUB_CF6="https://www.cloudflare.com/ips-v6"
-GEO_PUB_ASNS="19281 212772 24013 398962 36692"
+GEO_PUB_ASNS="19281 42 212772 24013 398962 36692 34939 205157 23393 13238 12008 57926 198794 39351 131621"
+GEO_PUB_EXTRA="4.2.2.0/24 74.82.42.0/24 2001:470:20::/48 84.200.69.0/24 84.200.70.0/24 2001:1608:10::/48"
 
 # geo_fetch_public — rebuild the public resolver lists; a failed source keeps the last good list
 geo_fetch_public() {
@@ -3155,6 +3165,7 @@ geo_fetch_public() {
     done
     if [[ $ok -eq 1 ]]; then
         mkdir -p "$ETC_DIR"
+        printf '%s\n' $GEO_PUB_EXTRA >> "$tmp"
         grep -oE "\"?$re4\"?" "$tmp" | tr -d '"' | grep -Ex "$re4" | sort -u > "$GEO_PUB4.new"
         grep -oE "\"?$re6\"?" "$tmp" | tr -d '"' | grep -Ex "$re6" | grep -v '^::' | sort -u > "$GEO_PUB6.new"
         if [[ "$(wc -l < "$GEO_PUB4.new")" -ge 50 ]]; then
@@ -3190,6 +3201,40 @@ geo_fetch() {
         || warn "Could not refresh the Iran IPv4 list${GEO_LIST4:+; keeping the last one if any}"
     geo_fetch_one "$GEO_URL6" "$GEO_LIST6" '^[0-9a-fA-F:]+/[0-9]{1,3}$' 5 \
         || warn "Could not refresh the Iran IPv6 list; keeping the last one if any"
+    geo_merge_ripe
+}
+
+# geo_merge_ripe (1.0.14) — add Iran's registered ranges from RIPEstat to the
+# ipdeny lists, so a range missing from one source is still allowed. A failed
+# download leaves the ipdeny lists as they are.
+GEO_RIPE_IR="https://stat.ripe.net/data/country-resource-list/data.json?resource=IR&v4_format=prefix"
+# Iranian networks whose address space is registered outside Iran, so country
+# lists miss it (checked 2026-12-21 against the Unbar app's Iranian resolvers):
+# Respina AS42337 (registered AE), ACAI AS62048, Dorna AS48592, Emdad Khodro AS212355.
+GEO_IR_ASNS="42337 62048 48592 212355"
+geo_merge_ripe() {
+    local tmp re4 re6
+    re4='[0-9]{1,3}(\.[0-9]{1,3}){3}/[0-9]{1,2}'
+    re6='[0-9a-fA-F]{1,4}(:[0-9a-fA-F]{0,4}){1,7}/[0-9]{1,3}'
+    tmp="$(mktemp)"
+    local asn
+    if curl -fsSL --max-time 30 "$GEO_RIPE_IR" -o "$tmp" 2>/dev/null; then
+        for asn in $GEO_IR_ASNS; do
+            curl -fsSL --max-time 30 "https://stat.ripe.net/data/announced-prefixes/data.json?resource=AS$asn" >> "$tmp" 2>/dev/null \
+                || warn "Could not fetch the prefixes of AS$asn; keeping the rest"
+        done
+        if [[ "$(grep -oE "\"$re4\"" "$tmp" | wc -l)" -ge 100 ]]; then
+            { [[ -s "$GEO_LIST4" ]] && cat "$GEO_LIST4"; grep -oE "\"$re4\"" "$tmp" | tr -d '"'; } \
+                | grep -Ex "$re4" | sort -u > "$GEO_LIST4.new" && mv -f "$GEO_LIST4.new" "$GEO_LIST4"
+            { [[ -s "$GEO_LIST6" ]] && cat "$GEO_LIST6"; grep -oE "\"$re6\"" "$tmp" | tr -d '"'; } \
+                | grep -Ex "$re6" | grep -v '^::' | sort -u > "$GEO_LIST6.new" && mv -f "$GEO_LIST6.new" "$GEO_LIST6"
+        else
+            warn "RIPEstat Iran list looked wrong; using the ipdeny list only"
+        fi
+    else
+        warn "Could not fetch the RIPEstat Iran list; using the ipdeny list only"
+    fi
+    rm -f "$tmp" "$GEO_LIST4.new" "$GEO_LIST6.new"
 }
 
 geo_remove() {
@@ -3246,17 +3291,23 @@ geo_apply() {
                 echo "  } }"
             fi
         fi
+        # (1.0.14) Port 53 only, default deny for both families: a source is let in
+        # only when it is in an allowed set; anything else on udp/tcp 53 is dropped,
+        # including all IPv6 when no Iran IPv6 list could be fetched (1.0.12 left
+        # IPv6 open in that case). Other ports are not touched.
         echo "  chain input {"
         echo "    type filter hook input priority -5; policy accept;"
         echo "    iif lo accept"
+        echo "    meta l4proto { udp, tcp } th dport 53 jump dns"
+        echo "  }"
+        echo "  chain dns {"
+        echo "    ip saddr @ir4 counter accept"
+        [[ -s "$GEO_LIST6" ]] && echo "    ip6 saddr @ir6 counter accept"
         if [[ $pub -eq 1 ]]; then
-            echo "    ip saddr @pub4 accept"
-            [[ -s "$GEO_PUB6" ]] && echo "    ip6 saddr @pub6 accept"
+            echo "    ip saddr @pub4 counter accept"
+            [[ -s "$GEO_PUB6" ]] && echo "    ip6 saddr @pub6 counter accept"
         fi
-        echo "    ip saddr != @ir4 meta l4proto { udp, tcp } th dport 53 counter drop"
-        if [[ -s "$GEO_LIST6" ]]; then
-            echo "    ip6 saddr != @ir6 meta l4proto { udp, tcp } th dport 53 counter drop"
-        fi
+        echo "    counter drop"
         echo "  }"
         echo "}"
     } > "$f"

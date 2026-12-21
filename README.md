@@ -148,6 +148,13 @@ Let's Encrypt (اختیاری، فقط در حالت Caddy).
   Control D، OpenDNS). چون این ریزالورها از آی‌پی‌های خروجی خودشان کوئری
   می‌فرستند، رنج‌های رسمی خروجی هر سرویس مجاز می‌شود (هر روز به‌روز). این
   ریزالورها برای همهٔ دنیا بازند، پس این حالت فیلتر خیلی کمتری انجام می‌دهد.
+- از نسخهٔ 1.0.14 فیلتر geo روی پورت 53 برای IPv4 و IPv6 «پیش‌فرض بسته» است:
+  فقط ایران و ریزالورهای عمومی جواب می‌گیرند و بقیه drop می‌شوند (حتی اگر
+  دانلود لیست IPv6 ایران شکست بخورد). لیست ایران از ipdeny به‌اضافهٔ لیست کشوری
+  RIPE و شبکه‌های ایرانی ثبت‌شده در خارج (مثل رسپینا) ساخته می‌شود. لیست عمومی
+  حالا 16 سرویس را پوشش می‌دهد (به‌اضافهٔ Quad9 و NextDNS، CleanBrowsing، Comodo،
+  Yandex، UltraDNS، SafeDNS، UncensoredDNS، Mullvad، Quad101، Level3، HE و
+  DNS.WATCH)؛ ریزالورهای چینی عمداً بیرون‌اند.
 
 ### ۲) ساخت رکوردهای DNS
 
@@ -707,6 +714,13 @@ examples use `example.com`; replace them with your own domain.
   Control D, OpenDNS). These query from their own egress addresses, so each
   provider's published egress ranges are allowed (refreshed daily). Anyone in
   the world can use those resolvers, so this mode filters far less.
+- Since 1.0.14 the geo filter on port 53 is default-deny for IPv4 and IPv6:
+  only Iran and the public resolvers get answers, everything else is dropped
+  (even when the Iran IPv6 list fails to download). The Iran set is ipdeny plus
+  RIPE's country list plus Iranian networks registered abroad (e.g. Respina).
+  The public set now covers 16 providers (adding NextDNS, CleanBrowsing, Comodo,
+  Yandex, UltraDNS, SafeDNS, UncensoredDNS, Mullvad, Quad101, Level3, HE and
+  DNS.WATCH); Chinese resolvers are left out on purpose.
 
 ### 2) Create the DNS records
 
