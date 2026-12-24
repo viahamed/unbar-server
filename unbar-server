@@ -76,7 +76,7 @@
 set -euo pipefail
 
 SCRIPT_NAME="unbar-server"
-VERSION="14"
+VERSION="15"
 # Version of the non-interactive subcommand interface (status --json, links,
 # regen-sub, logs N, uninstall --yes, version). Bumped only when it changes.
 SCRIPT_API="1"
@@ -87,7 +87,7 @@ SCRIPT_API="1"
 # installed one (see self_update / auto_self_update). SELF_PIN is this
 # script's own release tag and the fallback when LATEST cannot be read.
 # Release steps are documented in the README (maintainers section).
-SELF_PIN="v1.0.14"
+SELF_PIN="v1.0.15"
 SELF_REPO_RAW="https://raw.githubusercontent.com/viahamed/unbar-server"
 SELF_LATEST_URL="$SELF_REPO_RAW/latest/LATEST"
 SYSCTL_FILE="/etc/sysctl.d/99-unbar-server.conf"
@@ -1314,8 +1314,11 @@ soar_hardening_lines() {
     if [[ "$sv" -ge 229 ]]; then echo "CapabilityBoundingSet=CAP_NET_BIND_SERVICE"; fi
 }
 
-# The key as a systemd credential (LoadCredential + %d, systemd 248+): systemd
+# The key as a systemd credential (LoadCredential, systemd 248+): systemd
 # reads it and hands the service a private copy; older systemd reads the file directly.
+# The copy is named with ${CREDENTIALS_DIRECTORY}, NOT the %d specifier:
+# LoadCredential exists from 248, but %d only from 251, so %d/key made the
+# unit invalid on systemd 248-250 (e.g. Ubuntu 22.04, systemd 249).
 soar_uses_credential() { [[ "$(systemd_version)" -ge 248 ]]; }
 
 # Memory caps for soar (1.0.13). Without them a burst of sessions (each with
@@ -1410,7 +1413,7 @@ write_soar_unit() {
     key_arg="$KEY_FILE"
     if soar_uses_credential; then
         cred_line="LoadCredential=key:$KEY_FILE"
-        key_arg="%d/key"
+        key_arg='${CREDENTIALS_DIRECTORY}/key'
     fi
     cat > "$SOAR_UNIT" <<EOF
 [Unit]

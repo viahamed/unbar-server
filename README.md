@@ -463,7 +463,7 @@ sudo unbar-server regen
 
 سرویس soar با کاربر جدا اجرا می‌شود و تنها مجوزش باز کردن پورت 53 است
 (`CapabilityBoundingSet`)، فایل‌سیستم فقط‌خواندنی است (`ProtectSystem=strict`،
-`ProtectHome`) و روی systemd 248 به بعد کلید با `LoadCredential` داده می‌شود.
+`ProtectHome`) و روی systemd 248 به بعد کلید با `LoadCredential` داده می‌شود. از نسخهٔ 1.0.15 مسیر کلید با `${CREDENTIALS_DIRECTORY}/key` نوشته می‌شود تا روی systemd 248 تا 250، از جمله Ubuntu 22.04، هم سرویس بالا بیاید؛ systemd قدیمی‌تر از 248 فایل کلید را مستقیم می‌خواند.
 
 تنظیمات و کلید سرور دست نمی‌خورند و لینک‌ها عوض نمی‌شوند.
 
@@ -1032,7 +1032,7 @@ applies every new change to the server:
 
 The soar service runs as its own user whose only capability is binding port 53
 (`CapabilityBoundingSet`), with a read-only file system (`ProtectSystem=strict`,
-`ProtectHome`); on systemd 248+ the key is passed with `LoadCredential`.
+`ProtectHome`); on systemd 248+ the key is passed with `LoadCredential`. Since 1.0.15 the key path is written as `${CREDENTIALS_DIRECTORY}/key`, so the service also starts on systemd 248-250, including Ubuntu 22.04; older systemd reads the key file directly.
 
 Settings and the server key are not touched, and the links stay the same.
 
