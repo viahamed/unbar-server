@@ -1162,6 +1162,8 @@ For release `vX.Y.Z` (example: `v1.0.8`):
    every installed script move to `vX.Y.Z`.
 9. Verify: `curl -fsSL https://raw.githubusercontent.com/viahamed/unbar-server/latest/LATEST`
    prints `vX.Y.Z` (the raw CDN can lag up to ~5 minutes after a push).
+10. Publish a GitHub release for the tag `vX.Y.Z` with bilingual release notes, so the
+    Releases page matches `LATEST`.
 
 Rolling back: never move or delete a published tag. Publish a fixed
 `vX.Y.(Z+1)` the same way (installed scripts never downgrade).
@@ -1178,3 +1180,11 @@ unbar-server is free software, licensed under the GNU General Public License v3.
 under the terms of that license. "Unbar" and "Break The Barriers" names and logos are
 trademarks of Break The Barriers. Full text in [LICENSE](LICENSE). Soar keeps its own
 license (Apache-2.0).
+
+## Contributing and security / مشارکت و امنیت
+
+Contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · Security reports: [SECURITY.md](SECURITY.md) ·
+Related repositories: [Android app](https://github.com/viahamed/unbar), [iOS app](https://github.com/viahamed/unbar-ios),
+[Windows app](https://github.com/viahamed/unbar-windows), [Linux dashboard](https://github.com/viahamed/Unbar-dashboard).
+
+Maintainer / نگه‌دارنده: **viahamed** ([github.com/viahamed](https://github.com/viahamed)).
